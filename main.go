@@ -154,7 +154,7 @@ func (s *server) handler() http.Handler {
 		if path == "/" {
 			path = "/index.html"
 		}
-		if path != "/index.html" && path != "/app.js" && path != "/style.css" {
+		if path != "/index.html" && path != "/app.js" && path != "/style.css" && path != "/favicon.svg" && path != "/theme.js" {
 			http.NotFound(w, req)
 			return
 		}
@@ -164,10 +164,12 @@ func (s *server) handler() http.Handler {
 			return
 		}
 		switch path {
-		case "/app.js":
+		case "/app.js", "/theme.js":
 			w.Header().Set("Content-Type", "text/javascript")
 		case "/style.css":
 			w.Header().Set("Content-Type", "text/css")
+		case "/favicon.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
 		default:
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		}

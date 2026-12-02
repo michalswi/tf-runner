@@ -27,6 +27,35 @@ and hit **Connect**. Keep the token (and your terminal output) private.
 The server listens on `127.0.0.1:8080`. Change it with `TFWRAP_ADDR`, and bind
 `0.0.0.0` only behind a trusted HTTPS reverse proxy or firewall.
 
+### What `TFWRAP_TOKEN` is for
+
+It's the one password to the app's API, which can run Terraform with your
+credentials. Every `/api/` request must send it as `Authorization: Bearer <token>`,
+otherwise it gets a `401`. The server refuses to start without it (32+ chars) and
+keeps only a hash of it.
+
+**It protects against:**
+
+- Other people or machines on your network who can reach the port but shouldn't
+  be able to start, approve, cancel, or read runs.
+- Other local processes and users hitting `localhost:8080`.
+- Malicious web pages firing requests at the app from your browser. The token is
+  sent in a header, not a cookie, so a browser won't attach it on its own. The UI
+  keeps it in page memory only, so you re-enter it after a reload.
+
+**It does not protect against:**
+
+- **Eavesdropping.** The token travels in plain text over HTTP, so use HTTPS for
+  anything beyond localhost.
+- **Untrusted operators.** There are no accounts. Anyone with the token can do
+  everything, including approving applies and reading all run output.
+- **Malicious Terraform code.** The token controls who can use the app, not what
+  the code can do (see [Limits and trust model](#limits-and-trust-model)).
+- **A leaked token.** Restart the server with a new one to rotate it.
+
+It is also kept out of Terraform's environment, and you can't set it as a project
+env var.
+
 ## How it works
 
 1. **Add a project** — a name plus the absolute path to a directory on the
@@ -143,3 +172,7 @@ TFWRAP_TEST_TERRAFORM=1 go test -run TestTerraformInteractiveApproval -v
 
 It only uses the built-in `terraform_data` resource with local state in temp
 directories. Process-group handling targets macOS and Linux (including Docker).
+
+## TODO
+
+inprogress, app is not yet fully functional

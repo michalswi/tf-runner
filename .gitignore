@@ -4,3 +4,6 @@
 *.tfstate
 *.tfstate.*
 *.tfplan
+tf-runner*
+build/
+.DS_Store

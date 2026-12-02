@@ -1,0 +1,483 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const storageKey = "tf-wrapper-projects";
+let token = "";
+let projects = [];
+let currentProject = "";
+let runs = [];
+let polling = false;
+let starting = false;
+let storageReady = false;
+let lastStored = null;
+let renderedOutputRun = "";
+let selectingOutput = false;
+let outputPaused = false;
+let historyRendered = "";
+const selections = new Map();
+
+function showError(error) {
+  $("error").textContent = error.message;
+}
+
+function saveProjects() {
+  try {
+    if (localStorage.getItem(storageKey) !== lastStored) {
+      storageReady = false;
+      $("storage-error").textContent = "Projects changed in another tab. Copy any unsaved changes and reload this page.";
+      return false;
+    }
+    const saved = JSON.stringify(projects);
+    localStorage.setItem(storageKey, saved);
+    lastStored = saved;
+    storageReady = true;
+    $("storage-error").textContent = "";
+    return true;
+  } catch (error) {
+    storageReady = false;
+    $("storage-error").textContent = "Could not save projects in this browser: " + error.message;
+    return false;
+  }
+}
+
+function newProject() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return { id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "New project", directory: "", env: [{ key: "", value: "" }] };
+}
+
+function project() {
+  return projects.find((item) => item.id === currentProject);
+}
+
+function environmentRows() {
+  return project().env;
+}
+
+function renderEnvironment() {
+  const entries = environmentRows();
+  const rows = entries.map((entry, index) => {
+    const row = document.createElement("div");
+    row.className = "env-row";
+    for (const field of ["key", "value"]) {
+      const wrapper = document.createElement("div");
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.id = "env-" + field + "-" + index;
+      input.type = "text";
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.value = entry[field];
+      input.placeholder = field === "key" ? "TF_VAR_region" : "eu-west-1";
+      input.setAttribute("aria-label", (field === "key" ? "Key" : "Value") + " for environment variable " + (index + 1));
+      label.htmlFor = input.id;
+      label.textContent = field === "key" ? "Key" : "Value";
+      input.addEventListener("input", () => {
+        entry[field] = input.value;
+        saveProjects();
+        render();
+      });
+      wrapper.append(label, input);
+      row.append(wrapper);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", "Remove environment variable " + (index + 1));
+    remove.disabled = entries.length === 1;
+    remove.addEventListener("click", () => {
+      entries.splice(index, 1);
+      saveProjects();
+      renderEnvironment();
+      render();
+      $("env-key-" + Math.min(index, entries.length - 1)).focus();
+    });
+    row.append(remove);
+    return row;
+  });
+  $("env-rows").replaceChildren(...rows);
+}
+
+function showProject() {
+  const item = project();
+  $("project-name").value = item.name;
+  $("directory").value = item.directory;
+  renderEnvironment();
+  render();
+}
+
+function visibleRuns() {
+  return $("all-runs").checked ? runs : runs.filter((run) => run.projectId === currentProject);
+}
+
+function selectionKey() {
+  return $("all-runs").checked ? "all" : currentProject;
+}
+
+function outputHasSelection() {
+  const selection = window.getSelection();
+  const output = $("output");
+  return selection && !selection.isCollapsed &&
+    (output.contains(selection.anchorNode) || output.contains(selection.focusNode));
+}
+
+async function api(path, body) {
+  const response = await fetch("/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Request failed: " + response.status);
+  return data;
+}
+
+function runLabel(run) {
+  return run.operation[0].toUpperCase() + run.operation.slice(1) + " #" + run.number;
+}
+
+function renderHistory() {
+  if ($("history-panel").hidden) return;
+  const events = runs.filter((run) => run.projectId === currentProject)
+    .flatMap((run) => (run.events || []).map((event) => ({ ...event, runId: run.id, number: run.number })))
+    .sort((a, b) => b.sequence - a.sequence);
+  const signature = JSON.stringify([currentProject, Boolean(token), events]);
+  if (signature === historyRendered) return;
+  historyRendered = signature;
+  $("history-empty").textContent = !token ? "Connect to see history." : events.length ? "" : "No app operations recorded for this project.";
+  const entries = events.map((event) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    const timestamp = document.createElement("time");
+    button.type = "button";
+    button.className = "secondary";
+    timestamp.dateTime = event.started;
+    timestamp.title = event.started;
+    timestamp.textContent = new Date(event.started).toLocaleString();
+    button.append(timestamp, " - " + runLabel(event) + " - " + event.status);
+    button.addEventListener("click", () => {
+      $("all-runs").checked = false;
+      selections.set(currentProject, event.runId);
+      render();
+    });
+    item.append(button);
+    return item;
+  });
+  $("history-list").replaceChildren(...entries);
+}
+
+function render() {
+  const tabs = projects.map((item) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = item.name || "Unnamed project";
+    button.title = button.textContent;
+    button.setAttribute("aria-pressed", String(item.id === currentProject));
+    button.addEventListener("click", () => {
+      currentProject = item.id;
+      $("all-runs").checked = false;
+      showProject();
+    });
+    return button;
+  });
+  $("projects").replaceChildren(...tabs);
+  $("remove-project").disabled = projects.length === 1;
+
+  const visible = visibleRuns();
+  const key = selectionKey();
+  let selected = selections.get(key) || "";
+  if (!visible.some((run) => run.id === selected)) selected = visible.at(-1)?.id || "";
+  selections.set(key, selected);
+  const options = visible.slice().reverse().map((run) => {
+    const option = document.createElement("option");
+    option.value = run.id;
+    const projectName = projects.find((item) => item.id === run.projectId)?.name || run.projectId || "Unassigned project";
+    option.textContent = runLabel(run) + " - " + run.status + ($("all-runs").checked ? " - " + projectName + " - " + run.directory : "");
+    return option;
+  });
+  if (!options.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No runs yet";
+    options.push(option);
+  }
+  $("runs").replaceChildren(...options);
+  $("runs").value = selected;
+  const run = visible.find((item) => item.id === selected);
+  const busy = starting || runs.some((item) => ["initializing", "planning", "applying", "awaiting_approval", "cancelling"].includes(item.status));
+  $("init").disabled = !token || !storageReady || busy;
+  $("plan-button").disabled = !token || !storageReady || busy;
+  $("apply").disabled = !token || !storageReady || busy;
+  $("cancel").disabled = starting || !token || !run || !["initializing", "planning", "applying", "awaiting_approval"].includes(run.status);
+  $("status").textContent = run ? run.status : "Idle";
+  $("run-directory").textContent = run ? run.directory + " | " + run.created : "No run selected.";
+  const output = $("output");
+  const outputRun = run?.id || "";
+  const text = run ? run.output + (run.error ? "\nError: " + run.error : "") : "";
+  if (outputRun !== renderedOutputRun) $("copy-status").textContent = "";
+  if (output.textContent !== text) {
+    if (outputRun === renderedOutputRun && (selectingOutput || outputHasSelection())) {
+      outputPaused = true;
+    } else {
+      const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+      output.textContent = text;
+      if (atBottom) output.scrollTop = output.scrollHeight;
+      outputPaused = false;
+      $("copy-status").textContent = "";
+    }
+  } else {
+    outputPaused = false;
+  }
+  renderedOutputRun = outputRun;
+  $("output-paused").textContent = outputPaused ? "Output updates paused while selecting text. Clear the selection to resume." : "";
+  $("copy-output").disabled = !run || !output.textContent;
+  $("expand-output").disabled = !run;
+  $("output-dialog-title").textContent = run ? runLabel(run) + " output" : "Terraform output";
+  const awaitingApproval = Boolean(token && run?.status === "awaiting_approval");
+  $("approval").hidden = !awaitingApproval;
+  $("approve").disabled = !awaitingApproval || starting || outputPaused;
+  $("reject").disabled = !awaitingApproval || starting;
+  renderHistory();
+}
+
+$("history-toggle").addEventListener("click", () => {
+  const panel = $("history-panel");
+  panel.hidden = !panel.hidden;
+  $("history-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+  renderHistory();
+});
+
+$("expand-output").addEventListener("click", () => {
+  $("dialog-output").append($("output-view"));
+  $("expand-output").hidden = true;
+  $("expand-output").setAttribute("aria-expanded", "true");
+  $("output-dialog").showModal();
+});
+
+$("close-output").addEventListener("click", () => $("output-dialog").close());
+$("output-dialog").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    $("output-dialog").close();
+  }
+});
+$("output-dialog").addEventListener("close", () => {
+  $("output-home").append($("output-view"));
+  $("expand-output").hidden = false;
+  $("expand-output").setAttribute("aria-expanded", "false");
+  $("expand-output").focus();
+});
+
+$("output").addEventListener("pointerdown", () => { selectingOutput = true; });
+function stopSelectingOutput() {
+  selectingOutput = false;
+  if (outputPaused) render();
+}
+for (const event of ["pointerup", "pointercancel"]) {
+  document.addEventListener(event, stopSelectingOutput);
+}
+window.addEventListener("blur", stopSelectingOutput);
+document.addEventListener("selectionchange", () => {
+  if (outputPaused && !selectingOutput && !outputHasSelection()) render();
+});
+
+$("copy-output").addEventListener("click", async () => {
+  $("copy-status").textContent = "";
+  $("error").textContent = "";
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable; select the output and copy it manually.");
+    await navigator.clipboard.writeText($("output").textContent);
+    $("copy-status").textContent = "Copied.";
+  } catch (error) {
+    showError(error);
+  }
+});
+
+async function refresh() {
+  runs = await api("runs");
+  render();
+}
+
+$("add-project").addEventListener("click", () => {
+  try {
+    const item = newProject();
+    projects.push(item);
+    if (!saveProjects()) {
+      projects.pop();
+      render();
+      return;
+    }
+    currentProject = item.id;
+    $("all-runs").checked = false;
+    showProject();
+  } catch (error) {
+    showError(error);
+  }
+});
+
+$("remove-project").addEventListener("click", () => {
+  const item = project();
+  if (!window.confirm("Remove project " + item.name + "? Its runs will remain available under all shared runs.")) return;
+  const index = projects.indexOf(item);
+  projects.splice(index, 1);
+  if (!saveProjects()) {
+    projects.splice(index, 0, item);
+    render();
+    return;
+  }
+  selections.delete(item.id);
+  currentProject = projects[Math.max(0, index - 1)].id;
+  $("all-runs").checked = false;
+  showProject();
+});
+
+for (const [id, field] of [["project-name", "name"], ["directory", "directory"]]) {
+  $(id).addEventListener("input", () => {
+    project()[field] = $(id).value;
+    saveProjects();
+    render();
+  });
+}
+$("add-env").addEventListener("click", () => {
+  const entries = environmentRows();
+  entries.push({ key: "", value: "" });
+  saveProjects();
+  renderEnvironment();
+  render();
+  $("env-key-" + (entries.length - 1)).focus();
+});
+$("all-runs").addEventListener("change", render);
+
+$("connect").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  token = $("token").value;
+  $("error").textContent = "";
+  try {
+    await api("config");
+    await refresh();
+    $("token").value = "";
+    $("connection").textContent = "Connected. Shared runs are visible to all token holders.";
+  } catch (error) {
+    token = "";
+    $("connection").textContent = "Not connected.";
+    showError(error);
+    render();
+  }
+});
+
+$("parallelism-enabled").addEventListener("change", () => {
+  $("parallelism").disabled = !$("parallelism-enabled").checked;
+});
+
+$("plan").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("error").textContent = "";
+  starting = true;
+  render();
+  const projectID = currentProject;
+  const operation = event.submitter?.value || "plan";
+  try {
+    const env = Object.create(null);
+    for (const entry of environmentRows()) {
+      const key = entry.key.trim();
+      if (!key && entry.value === "") continue;
+      if (!key) throw new Error("Enter a key for each environment variable value.");
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid environment variable name: " + key);
+      if (Object.hasOwn(env, key)) throw new Error("Duplicate environment variable: " + key);
+      env[key] = entry.value;
+    }
+    const body = { directory: $("directory").value, projectId: projectID, operation, env };
+    if (operation === "init") body.upgrade = $("upgrade").checked;
+    else {
+      const parallelism = $("parallelism-enabled").checked ? $("parallelism").valueAsNumber : 0;
+      if ($("parallelism-enabled").checked && (!Number.isSafeInteger(parallelism) || parallelism < 1)) {
+        throw new Error("Parallelism must be a positive whole number.");
+      }
+      body.parallelism = parallelism;
+    }
+    const run = await api("runs", body);
+    selections.set(projectID, run.id);
+    selections.set("all", run.id);
+    await refresh();
+  } catch (error) {
+    showError(error);
+  } finally {
+    starting = false;
+    render();
+  }
+});
+
+$("runs").addEventListener("change", () => {
+  selections.set(selectionKey(), $("runs").value);
+  render();
+});
+
+for (const action of ["cancel", "approve", "reject"]) {
+  $(action).addEventListener("click", async () => {
+    const run = visibleRuns().find((item) => item.id === selections.get(selectionKey()));
+    if (!run) return;
+    starting = true;
+    render();
+    $("error").textContent = "";
+    try {
+      await api("runs/" + run.id + "/" + action, { confirm: action === "approve" });
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      starting = false;
+      render();
+    }
+  });
+}
+
+try {
+  const saved = localStorage.getItem(storageKey);
+  lastStored = saved;
+  projects = saved === null ? [newProject()] : JSON.parse(saved);
+  if (!Array.isArray(projects) || !projects.length || projects.some((item) =>
+    !item || typeof item.id !== "string" || !/^[0-9a-f]{32}$/.test(item.id) ||
+    typeof item.name !== "string" || typeof item.directory !== "string" ||
+    (item.env !== undefined && (!Array.isArray(item.env) || !item.env.length ||
+      item.env.some((entry) => !entry || typeof entry.key !== "string" || typeof entry.value !== "string")))) ||
+    new Set(projects.map((item) => item.id)).size !== projects.length) {
+    throw new Error("Saved project data is invalid.");
+  }
+  projects = projects.map(({ id, name, directory, env }) => ({
+    id, name, directory,
+    env: env === undefined ? [{ key: "", value: "" }] : env.map(({ key, value }) => ({ key, value })),
+  }));
+  currentProject = projects[0].id;
+  if (saved === null) saveProjects();
+  else storageReady = true;
+  showProject();
+} catch (error) {
+  showError(new Error("Could not load projects in this browser: " + error.message));
+  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "init", "plan-button", "apply"]) $(id).disabled = true;
+}
+
+window.addEventListener("storage", (event) => {
+  if ((event.key === storageKey && event.newValue !== lastStored) || event.key === null) {
+    storageReady = false;
+    $("storage-error").textContent = "Projects changed in another tab. Copy any unsaved changes and reload this page.";
+    render();
+  }
+});
+
+setInterval(async () => {
+  if (!token || polling) return;
+  polling = true;
+  try {
+    await refresh();
+  } catch (error) {
+    showError(error);
+    $("init").disabled = true;
+    $("plan-button").disabled = true;
+    $("apply").disabled = true;
+    $("cancel").disabled = true;
+    $("approve").disabled = true;
+    $("reject").disabled = true;
+  } finally {
+    polling = false;
+  }
+}, 750);

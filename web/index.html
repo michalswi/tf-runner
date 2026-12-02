@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terraform Runner</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><div class="logo">TF</div><div><h1>Terraform Runner</h1><p>Init. Plan. Apply with approval.</p></div><span class="badge">Trusted team workspace</span></header>
+  <main>
+    <section class="panel">
+      <h2>Connect</h2>
+      <form id="connect"><label for="token">Access token</label><div class="row"><input id="token" type="password" autocomplete="off" required placeholder="Server access token"><button>Connect</button></div></form>
+      <p id="connection">Not connected. Your token stays in this page's memory.</p>
+    </section>
+    <section class="panel projects" aria-label="Projects">
+      <h2>Projects</h2>
+      <div class="project-actions">
+        <button id="add-project" type="button">Add project</button>
+        <button id="remove-project" class="secondary" type="button">Remove project</button>
+      </div>
+      <div id="projects" class="tabs" aria-label="Select project"></div>
+      <div class="project-name">
+        <label for="project-name">Rename selected project</label>
+        <input id="project-name" form="plan" required maxlength="100" aria-describedby="project-name-hint">
+        <p id="project-name-hint">Up to 100 characters. Changes are saved automatically.</p>
+      </div>
+      <p>Project names, directories, and environment values are saved in this browser. Values, including credentials, are stored without application encryption and may be readable by anyone with access to this browser profile.</p>
+      <p id="storage-error" role="alert"></p>
+    </section>
+    <div class="workspace">
+      <section class="panel">
+        <h2>Terraform</h2>
+        <label class="checkbox"><input id="upgrade" type="checkbox" checked> Upgrade providers and modules during init (-upgrade)</label>
+        <label class="checkbox"><input id="parallelism-enabled" type="checkbox" checked> Set parallelism for Plan and Apply</label>
+        <label for="parallelism">Parallelism</label>
+        <input id="parallelism" type="number" min="1" step="1" value="100" required aria-describedby="parallelism-hint">
+        <p id="parallelism-hint">Uncheck to use Terraform's default parallelism. Each new Plan or Apply uses the current value.</p>
+        <form id="plan">
+          <label for="directory">Terraform directory</label>
+          <input id="directory" required placeholder="/absolute/path/to/terraform/project">
+          <p>Enter an absolute path on the server. In Docker, use the path inside the container.</p>
+          <div id="env-label">Environment variables</div>
+          <div id="env-rows" role="group" aria-labelledby="env-label"></div>
+          <button id="add-env" class="secondary" type="button">Add environment variable</button>
+          <p>Values are literal, not shell expressions.</p>
+        </form>
+      </section>
+      <section class="panel execution">
+        <div class="row"><h2>Execution</h2><select id="runs" aria-label="Select run"><option value="">No runs yet</option></select></div>
+        <div class="execution-actions">
+          <button id="history-toggle" class="secondary" type="button" aria-expanded="false" aria-controls="history-panel">History</button>
+          <button id="init" form="plan" type="submit" value="init" disabled>Init</button>
+          <button id="plan-button" form="plan" type="submit" value="plan" disabled>Plan</button>
+          <button id="apply" form="plan" type="submit" value="apply" disabled>Apply</button>
+        </div>
+        <section id="history-panel" aria-label="Project history" hidden>
+          <p>App operations only, shown in your local time. Init, Plan, and Apply are numbered separately per project and each have separate run output. History covers the last 20 runs; history and counters reset when the server restarts.</p>
+          <p id="history-empty"></p>
+          <ol id="history-list" class="history-list"></ol>
+        </section>
+        <label class="checkbox"><input id="all-runs" type="checkbox"> Show all shared runs</label>
+        <div id="output-home">
+          <div id="output-view">
+            <div class="row"><span id="status" class="badge">Idle</span></div>
+            <p id="run-directory">Output will appear here as Terraform runs.</p>
+            <div class="output-toolbar">
+              <button id="copy-output" class="secondary" type="button" disabled>Copy output</button>
+              <button id="cancel" class="secondary" type="button" disabled>Cancel</button>
+              <span id="copy-status" role="status"></span>
+              <button id="expand-output" class="secondary" type="button" aria-label="Open resizable output popup" aria-haspopup="dialog" aria-controls="output-dialog" aria-expanded="false" disabled>Expand</button>
+            </div>
+            <p id="error" role="alert"></p>
+            <p id="output-paused" role="status"></p>
+            <section id="approval" aria-label="Terraform approval" hidden>
+              <p>Terraform is waiting for approval. Review the fresh plan in the output below, then approve these changes or reject them. Approve sends yes; Reject sends no.</p>
+              <div class="execution-actions">
+                <button id="approve" type="button" disabled>Approve</button>
+                <button id="reject" class="secondary" type="button" disabled>Reject</button>
+              </div>
+            </section>
+            <pre id="output" aria-label="Terraform output"></pre>
+          </div>
+        </div>
+      </section>
+    </div>
+    <p class="notice">Terraform can modify real infrastructure. Only trusted operators should have access. Init, Plan, and Apply run independently; Init is never automatic. Apply generates its own plan and waits for approval when changes are proposed. Review its output before approving. Cancelling does not roll back changes.</p>
+  </main>
+  <dialog id="output-dialog" aria-labelledby="output-dialog-title">
+    <div class="row">
+      <h2 id="output-dialog-title">Terraform output</h2>
+      <button id="close-output" class="secondary" type="button" autofocus>Close</button>
+    </div>
+    <div id="dialog-output"></div>
+  </dialog>
+</body>
+</html>

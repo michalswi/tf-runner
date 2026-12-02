@@ -1,0 +1,64 @@
+# Terraform Runner: LLM context
+
+You are assisting with Terraform Runner, a small web application for running
+Terraform from a browser. Use the context below to understand its purpose and
+design. Consult the [README](README.md) for configuration, usage, deployment,
+and validation instructions. If documentation and code disagree, follow the
+code and point out the discrepancy.
+
+## Purpose and workflow
+
+The application lets a mutually trusted team select a server-side Terraform
+project, provide inputs, and run init, plan, or apply independently.
+Plan is an optional preview, not a prerequisite for Apply. Init is never run
+automatically; Terraform checks initialization of the directory, including
+initialization done outside the app. Init upgrades providers and modules by
+default; the operator can turn the upgrade option off.
+Each command starts its own run and output using the current project settings,
+not the selected history entry's settings. Apply generates its own plan, which
+may differ from an earlier preview. When Terraform requests
+approval, inline Approve / Reject buttons send yes / no to the same waiting
+process. No plan file or auto-approval is used. Users can also cancel a running
+operation.
+
+## Architecture
+
+- A Go server embeds a browser UI and exposes a JSON API. Terraform runs as a
+  separate process; the UI polls the API for run status and output.
+- Browser-local project tabs organize directories, environment drafts, and run
+  histories. Tabs are not an access boundary: all shared runs remain accessible.
+- Project history lists timestamped Init, Plan, and Apply events started by the
+  app. It does not track external Terraform commands and is lost on restart.
+- Display numbers count each operation separately per project (Init #1, Plan #1,
+  Apply #1). They survive history eviction but reset on server restart. Internal
+  run IDs stay unique across projects and operations within the server process.
+- Init runs progress from initializing to succeeded; Plan runs from planning
+  to succeeded. Separate Apply runs progress from applying to awaiting_approval
+  (when changes are proposed), then applying and succeeded. Rejection cancels
+  the apply. Operations can also fail or be cancelled. Waiting for approval
+  occupies the single operation slot.
+- Server run history and credentials are held in memory; per-project browser
+  environment values, including credentials, persist in local storage without
+  application encryption. Run environments are released on completion.
+  The app does not save plan files.
+- The application has no user accounts or per-user isolation. Its shared
+  authentication model gives each token holder access to all runs.
+
+## Constraints for changes
+
+- Preserve explicit approval at Terraform's own prompt, after its fresh plan
+  is visible. Do not send yes before that prompt, add auto-approval, or introduce
+  a destroy operation without an explicit request.
+- Preserve API authentication, absolute existing project directory validation,
+  restricted process environment, and best-effort output redaction. There is no
+  common directory boundary: token holders can select any server-accessible
+  directory. These controls do not make
+  Terraform execution a sandbox: providers and configurations can execute code
+  with the server's privileges.
+- Terraform inherits the server's SSH agent socket when available, unless a
+  project overrides it. App operators and Terraform code can use that agent.
+- Treat Terraform state, credentials, and output as potentially sensitive. Redaction
+  is not guaranteed; do not send output to an external service without an
+  explicit data-sharing decision and suitable safeguards.
+- Keep the single-binary, embedded-UI design unless a change is requested.
+  Update relevant documentation and tests when behavior changes.

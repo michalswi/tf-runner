@@ -1,0 +1,6 @@
+/tf-wrapper
+/.env
+/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

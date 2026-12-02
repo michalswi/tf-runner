@@ -4,6 +4,10 @@
 
 # Terraform Runner
 
+[![stars](https://img.shields.io/github/stars/michalswi/tf-runner?style=for-the-badge&color=353535)](https://github.com/michalswi/tf-runner)
+[![forks](https://img.shields.io/github/forks/michalswi/tf-runner?style=for-the-badge&color=353535)](https://github.com/michalswi/tf-runner/fork)
+[![releases](https://img.shields.io/github/v/release/michalswi/tf-runner?style=for-the-badge&color=353535)](https://github.com/michalswi/tf-runner/releases)
+
 **Init. Plan. Apply — only when you say so.**
 
 One Go binary, one browser UI. Point it at your Terraform, watch the output live,
@@ -11,7 +15,11 @@ and approve every apply by hand. No frontend build, no database.
 
 </div>
 
-## Quick start
+## \# todo
+
+app is not yet fully functional but it works
+
+## \# quick start
 
 You need Go 1.26+ and Terraform on your `PATH`.
 
@@ -27,7 +35,7 @@ and hit **Connect**. Keep the token (and your terminal output) private.
 The server listens on `127.0.0.1:8080`. Change it with `TFWRAP_ADDR`, and bind
 `0.0.0.0` only behind a trusted HTTPS reverse proxy or firewall.
 
-### What `TFWRAP_TOKEN` is for
+### What **TFWRAP_TOKEN** is for
 
 It's the one password to the app's API, which can run Terraform with your
 credentials. Every `/api/` request must send it as `Authorization: Bearer <token>`,
@@ -56,7 +64,7 @@ keeps only a hash of it.
 It is also kept out of Terraform's environment, and you can't set it as a project
 env var.
 
-## How it works
+## \# how it works
 
 1. **Add a project** — a name plus the absolute path to a directory on the
    *server*. Nothing is uploaded from your browser.
@@ -75,7 +83,7 @@ Init, Plan, and Apply are separate commands; none triggers another. Each new run
 uses the current directory, env vars, and options — not those of a past run you
 have selected.
 
-## Handy bits
+## \# handy bits
 
 - **Live output** refreshes every 750 ms and pauses while you select text. Use
   **Copy output**, or **Expand** for a resizable dialog (**Esc** closes it; the
@@ -91,7 +99,7 @@ have selected.
 - **No destroy button**, but a normal plan can still delete things — read it
   before approving.
 
-## Environment and credentials
+## \# environment and credentials
 
 - Pass inputs as env vars (including `TF_VAR_*`) or in your Terraform config.
   Approval is the only interactive prompt; if Terraform stops at another one,
@@ -109,7 +117,7 @@ have selected.
   sure the SSH host key can be verified. Every operator and all Terraform code
   can use that agent, so only grant it to trusted people and projects.
 
-## Docker
+## \# docker [not functional yet]
 
 ```sh
 docker build -t tf-wrapper .
@@ -133,7 +141,7 @@ its own container path.
 - For remote access, put an authenticated network boundary and an HTTPS reverse
   proxy in front. Never expose plain HTTP to the internet.
 
-## Limits and trust model
+## \# limits and trust model
 
 - **Shared token, no accounts.** Every token holder can view, approve, and cancel
   every run. Use it only with operators who trust each other.
@@ -155,7 +163,7 @@ its own container path.
 - **Future work:** PostgreSQL-backed users, per-user isolation, durable audit
   history, secret management, and AI-assisted plan explanations.
 
-## Validate
+## \# validate
 
 ```sh
 go test -race ./...
@@ -172,7 +180,3 @@ TFWRAP_TEST_TERRAFORM=1 go test -run TestTerraformInteractiveApproval -v
 
 It only uses the built-in `terraform_data` resource with local state in temp
 directories. Process-group handling targets macOS and Linux (including Docker).
-
-## TODO
-
-inprogress, app is not yet fully functional

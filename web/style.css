@@ -59,6 +59,11 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 #summary p { margin: 0 0 8px; }
 #summary .check-ok { color: #2e8b57; }
 #summary td:first-child { font-family: inherit; color: var(--muted); }
+#summary button.sort { background: none; color: inherit; padding: 0; font: inherit; font-weight: 700; }
+#summary .table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 8px; }
+#summary .table-toolbar p { margin: 0; }
+#summary .filter { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+#summary .filter select { width: auto; padding: 6px 10px; }
 #summary .warning { color: var(--error); }
 #summary table { width: 100%; border-collapse: collapse; font-size: 13px; }
 #summary th, #summary td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }

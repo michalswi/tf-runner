@@ -170,28 +170,89 @@ function renderSummary(data) {
     warning.textContent = "AI summary unavailable: " + data.warning;
     nodes.push(warning);
   }
-  if (data.changes.length) {
-    const table = document.createElement("table");
-    const head = table.createTHead().insertRow();
-    for (const title of ["Nr", "Resource", "Action", "Details"]) {
-      const cell = document.createElement("th");
-      cell.textContent = title;
-      head.append(cell);
+  if (data.changes.length) nodes.push(changesTable(data.changes));
+  $("summary").replaceChildren(...nodes);
+}
+
+const actionNames = ["create", "update", "replace", "destroy", "read"];
+
+// Builds the changes table once; filtering and sorting only rebuild the body so focus stays on the controls.
+function changesTable(changes) {
+  const rows = changes.map((change, index) => ({ ...change, number: index + 1 }));
+  let filter = "";
+  let sort = { key: "", direction: 1 };
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  const body = table.createTBody();
+  const count = document.createElement("p");
+  const sortButtons = new Map();
+
+  function sortHeader(title, key) {
+    const cell = document.createElement("th");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sort";
+    button.addEventListener("click", () => {
+      sort = sort.key === key ? { key, direction: -sort.direction } : { key, direction: 1 };
+      update();
+    });
+    sortButtons.set(key, { cell, button, title });
+    cell.append(button);
+    return cell;
+  }
+
+  function update() {
+    for (const [key, { cell, button, title }] of sortButtons) {
+      const active = sort.key === key;
+      cell.setAttribute("aria-sort", active ? (sort.direction === 1 ? "ascending" : "descending") : "none");
+      button.textContent = title + (active ? (sort.direction === 1 ? " \u25B2" : " \u25BC") : " \u21C5");
     }
-    const body = table.createTBody();
-    for (const [index, change] of data.changes.entries()) {
-      const row = body.insertRow();
-      row.insertCell().textContent = index + 1;
+    const shown = rows.filter((row) => !filter || row.action === filter);
+    if (sort.key) shown.sort((a, b) => sort.direction * a[sort.key].localeCompare(b[sort.key]) || a.number - b.number);
+    count.textContent = "Showing " + shown.length + " of " + rows.length + " changes.";
+    body.replaceChildren(...shown.map((change) => {
+      const row = document.createElement("tr");
+      const number = row.insertCell();
+      number.textContent = change.number;
       row.insertCell().textContent = change.resource;
       const badge = document.createElement("span");
       badge.textContent = change.action;
-      badge.className = "action action-" + (["create", "update", "replace", "destroy", "read"].includes(change.action) ? change.action : "read");
+      badge.className = "action action-" + (actionNames.includes(change.action) ? change.action : "read");
       row.insertCell().append(badge);
       row.insertCell().textContent = change.details;
-    }
-    nodes.push(table);
+      return row;
+    }));
   }
-  $("summary").replaceChildren(...nodes);
+
+  const select = document.createElement("select");
+  const present = actionNames.filter((name) => rows.some((row) => row.action === name));
+  for (const [value, label] of [["", "All actions"], ...present.map((name) => [name, name + " (" + rows.filter((row) => row.action === name).length + ")"])]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  }
+  select.addEventListener("change", () => {
+    filter = select.value;
+    update();
+  });
+
+  const number = document.createElement("th");
+  number.textContent = "Nr";
+  const action = sortHeader("Action", "action");
+  const details = document.createElement("th");
+  details.textContent = "Details";
+  head.append(number, sortHeader("Resource", "resource"), action, details);
+  update();
+  const label = document.createElement("label");
+  label.className = "filter";
+  label.append("Filter by action ", select);
+  const toolbar = document.createElement("div");
+  toolbar.className = "table-toolbar";
+  toolbar.append(label, count);
+  const wrapper = document.createElement("div");
+  wrapper.append(toolbar, table);
+  return wrapper;
 }
 
 function renderHistory() {

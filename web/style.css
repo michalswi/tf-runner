@@ -15,7 +15,19 @@ header p { margin: 5px 0 0; }
 main { max-width: 1500px; margin: auto; padding: 28px 5%; }
 .workspace { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(350px, 2fr); gap: 20px; margin-top: 20px; }
 .panel { border: 1px solid var(--border); border-radius: 12px; padding: 22px; background: var(--panel); min-width: 0; }
+.dot { display: inline-block; width: 12px; height: 12px; margin-left: 8px; border-radius: 50%; background: #d64545; vertical-align: middle; }
+.dot.connected { background: #2e9d5b; }
 .projects { margin-top: 20px; }
+.collapsible > .row { margin-bottom: 18px; }
+.collapsible.collapsed > .row { margin-bottom: 0; }
+.collapsible.collapsed > div[id$="-body"] { display: none; }
+.workspace.terraform-collapsed { grid-template-columns: auto minmax(350px, 1fr); }
+#terraform-panel > .row { margin-bottom: 18px; }
+.terraform-collapsed #terraform-panel { padding: 12px; }
+.terraform-collapsed #terraform-panel > .row { flex-direction: column; margin-bottom: 0; }
+.terraform-collapsed #terraform-panel h2 { writing-mode: vertical-rl; margin-top: 8px; }
+.terraform-collapsed #terraform-toggle { padding: 8px 10px; }
+#terraform-body[hidden] { display: none; }
 .project-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .tabs button { background: var(--btn2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -80,3 +92,4 @@ input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px s
 @media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } .header-actions #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
 .badge { display: none; } .execution .row { flex-wrap: wrap; } }
 @media (max-width: 550px) { .env-row { grid-template-columns: 1fr; } }
+@media (max-width: 850px) { .terraform-collapsed #terraform-panel > .row { flex-direction: row; } .terraform-collapsed #terraform-panel h2 { writing-mode: horizontal-tb; margin-top: 0; } }

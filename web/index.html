@@ -12,13 +12,16 @@
 <body>
   <header><div class="logo">TF-r</div><div><h1>Terraform Runner</h1><p>Init. Plan. Apply with approval.</p></div><div class="header-actions"><span class="badge">Trusted team workspace</span><button type="button" id="theme-toggle" class="secondary">Theme: Auto</button></div></header>
   <main>
-    <section class="panel">
-      <h2>Connect</h2>
+    <section id="connect-panel" class="panel collapsible">
+      <div class="row"><h2>Connect <span id="connection-dot" class="dot" role="img" aria-label="Not connected" title="Not connected"></span></h2><button id="connect-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="connect-body" aria-label="Collapse Connect" title="Collapse Connect">&#9650;</button></div>
+      <div id="connect-body">
       <form id="connect"><label for="token">Access token</label><div class="row"><input id="token" type="password" autocomplete="off" required placeholder="Server access token"><button>Connect</button></div></form>
       <p id="connection">Not connected. Your token stays in this page's memory.</p>
+      </div>
     </section>
-    <section class="panel projects" aria-label="Projects">
-      <h2>Projects</h2>
+    <section id="projects-panel" class="panel projects collapsible" aria-label="Projects">
+      <div class="row"><h2>Projects</h2><button id="projects-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="projects-body" aria-label="Collapse Projects" title="Collapse Projects">&#9650;</button></div>
+      <div id="projects-body">
       <div class="project-actions">
         <button id="add-project" type="button">Add project</button>
         <button id="remove-project" class="secondary" type="button">Remove project</button>
@@ -31,10 +34,12 @@
       </div>
       <p>Project names, directories, and environment values are saved in this browser. Values, including credentials, are stored without application encryption and may be readable by anyone with access to this browser profile.</p>
       <p id="storage-error" role="alert"></p>
+      </div>
     </section>
     <div class="workspace">
-      <section class="panel">
-        <h2>Terraform</h2>
+      <section id="terraform-panel" class="panel">
+        <div class="row"><h2>Terraform</h2><button id="terraform-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="terraform-body" aria-label="Collapse Terraform settings" title="Collapse Terraform settings">&lt;&lt;</button></div>
+        <div id="terraform-body">
         <label class="checkbox"><input id="upgrade" type="checkbox" checked> Upgrade providers and modules during init (-upgrade)</label>
         <label class="checkbox"><input id="parallelism-enabled" type="checkbox" checked> Set parallelism for Plan and Apply</label>
         <label for="parallelism">Parallelism</label>
@@ -49,6 +54,7 @@
           <button id="add-env" class="secondary" type="button">Add environment variable</button>
           <p>Values are literal, not shell expressions.</p>
         </form>
+        </div>
       </section>
       <section class="panel execution">
         <div class="row"><h2>Execution</h2><select id="runs" aria-label="Select run"><option value="">No runs yet</option></select></div>

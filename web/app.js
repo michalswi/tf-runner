@@ -362,6 +362,67 @@ function render() {
   renderHistory();
 }
 
+const collapseKey = "tf-wrapper-terraform-collapsed";
+
+function setTerraformCollapsed(collapsed, save = true) {
+  $("terraform-body").hidden = collapsed;
+  $("terraform-panel").parentElement.classList.toggle("terraform-collapsed", collapsed);
+  $("terraform-toggle").textContent = collapsed ? ">>" : "<<";
+  const label = (collapsed ? "Expand" : "Collapse") + " Terraform settings";
+  $("terraform-toggle").title = label;
+  $("terraform-toggle").setAttribute("aria-label", label);
+  $("terraform-toggle").setAttribute("aria-expanded", String(!collapsed));
+  if (!save) return;
+  try {
+    localStorage.setItem(collapseKey, collapsed ? "1" : "0");
+  } catch {
+    // The preference is optional; ignore unavailable storage.
+  }
+}
+
+$("terraform-toggle").addEventListener("click", () => setTerraformCollapsed(!$("terraform-body").hidden));
+// Hidden fields cannot show validation messages, so reveal them when a submit is blocked.
+$("plan").addEventListener("invalid", () => {
+  if ($("terraform-body").hidden) setTerraformCollapsed(false, false);
+}, true);
+try {
+  if (localStorage.getItem(collapseKey) === "1") setTerraformCollapsed(true, false);
+} catch {
+  // Start expanded when storage is unavailable.
+}
+
+// Collapses a full-width panel to its header row. Its fields stay in the DOM, so values and form submission are unaffected.
+function collapsiblePanel(name, title) {
+  const panel = $(name + "-panel");
+  const toggle = $(name + "-toggle");
+  const key = "tf-wrapper-" + name + "-collapsed";
+  function set(collapsed, save = true) {
+    panel.classList.toggle("collapsed", collapsed);
+    toggle.textContent = collapsed ? "\u25BC" : "\u25B2";
+    toggle.title = (collapsed ? "Expand " : "Collapse ") + title;
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    if (!save) return;
+    try {
+      localStorage.setItem(key, collapsed ? "1" : "0");
+    } catch {
+      // The preference is optional; ignore unavailable storage.
+    }
+  }
+  toggle.addEventListener("click", () => set(!panel.classList.contains("collapsed")));
+  // Hidden fields cannot show validation messages, so reveal them when a submit is blocked.
+  panel.addEventListener("invalid", () => {
+    if (panel.classList.contains("collapsed")) set(false, false);
+  }, true);
+  try {
+    if (localStorage.getItem(key) === "1") set(true, false);
+  } catch {
+    // Start expanded when storage is unavailable.
+  }
+}
+collapsiblePanel("connect", "Connect");
+collapsiblePanel("projects", "Projects");
+
 $("history-toggle").addEventListener("click", () => {
   const panel = $("history-panel");
   panel.hidden = !panel.hidden;
@@ -414,6 +475,14 @@ $("copy-output").addEventListener("click", async () => {
     showError(error);
   }
 });
+
+function setConnected(connected) {
+  const dot = $("connection-dot");
+  const label = connected ? "Connected" : "Not connected";
+  dot.classList.toggle("connected", connected);
+  dot.title = label;
+  dot.setAttribute("aria-label", label);
+}
 
 async function refresh() {
   runs = await api("runs");
@@ -479,10 +548,12 @@ $("connect").addEventListener("submit", async (event) => {
     await refresh();
     $("token").value = "";
     $("connection").textContent = "Connected. Shared runs are visible to all token holders.";
+    setConnected(true);
   } catch (error) {
     token = "";
     summaryModel = "";
     $("connection").textContent = "Not connected.";
+    setConnected(false);
     showError(error);
     render();
   }
@@ -614,8 +685,10 @@ setInterval(async () => {
   polling = true;
   try {
     await refresh();
+    setConnected(true);
   } catch (error) {
     showError(error);
+    setConnected(false);
     $("init").disabled = true;
     $("plan-button").disabled = true;
     $("apply").disabled = true;

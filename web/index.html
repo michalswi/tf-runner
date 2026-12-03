@@ -71,6 +71,7 @@
             <div class="output-toolbar">
               <button id="copy-output" class="secondary" type="button" disabled>Copy output</button>
               <button id="cancel" class="secondary" type="button" disabled>Cancel</button>
+              <button id="summarize" class="secondary" type="button" hidden disabled>Summarize with AI</button>
               <span id="copy-status" role="status"></span>
               <button id="expand-output" class="secondary" type="button" aria-label="Open resizable output popup" aria-haspopup="dialog" aria-controls="output-dialog" aria-expanded="false" disabled>Expand</button>
             </div>
@@ -90,6 +91,13 @@
     </div>
     <p class="notice">Terraform can modify real infrastructure. Only trusted operators should have access. Init, Plan, and Apply run independently; Init is never automatic. Apply generates its own plan and waits for approval when changes are proposed. Review its output before approving. Cancelling does not roll back changes.</p>
   </main>
+  <dialog id="summary-dialog" aria-labelledby="summary-dialog-title">
+    <div class="row">
+      <h2 id="summary-dialog-title">Plan summary</h2>
+      <button id="close-summary" class="secondary" type="button" autofocus>Close</button>
+    </div>
+    <div id="summary"></div>
+  </dialog>
   <dialog id="output-dialog" aria-labelledby="output-dialog-title">
     <div class="row">
       <h2 id="output-dialog-title">Terraform output</h2>

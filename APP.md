@@ -59,6 +59,9 @@ operation.
   project overrides it. App operators and Terraform code can use that agent.
 - Treat Terraform state, credentials, and output as potentially sensitive. Redaction
   is not guaranteed; do not send output to an external service without an
-  explicit data-sharing decision and suitable safeguards.
+  explicit data-sharing decision and suitable safeguards. The optional AI plan
+  summary (`TFWRAP_OLLAMA_URL`, disabled by default) is the one exception: it
+  sends redacted resource names and actions to the operator-configured Ollama server
+  only when a user requests it.
 - Keep the single-binary, embedded-UI design unless a change is requested.
   Update relevant documentation and tests when behavior changes.

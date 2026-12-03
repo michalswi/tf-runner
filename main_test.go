@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -744,5 +745,136 @@ if [ "$1" = apply ]; then echo apply-failed >&2; exit 6; fi
 	const marker = "[earlier output truncated]\n"
 	if len(item.Output) != maxOutput+len(marker) || !strings.HasPrefix(item.Output, marker) {
 		t.Fatal("output size limit or truncation notice not enforced")
+	}
+}
+
+func TestPlanSummary(t *testing.T) {
+	var prompt string
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || req.URL.Path != "/api/chat" || body.Model != "test-model" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		prompt = body.Messages[1].Content
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": " Adds a bucket and resizes a server. "}})
+	}))
+	defer ollama.Close()
+	s := fixture(t, `
+echo '  # aws_s3_bucket.a will be created'
+echo '  + resource "aws_s3_bucket" "a" {'
+echo '      + secret = "hunter2"'
+echo '    }'
+echo '  # aws_instance.b will be updated in-place'
+echo '  ~ resource "aws_instance" "b" {'
+echo '      ~ ami = "old" -> "new"'
+echo '      + tags = {}'
+echo '    }'
+echo '  # module.m.aws_db_instance.c["x y"] must be replaced'
+echo '-/+ resource "aws_db_instance" "c" {'
+echo '      ~ engine = "1" -> "2" # forces replacement'
+echo '    }'
+echo '  # aws_sqs_queue.d will be destroyed'
+echo '  - resource "aws_sqs_queue" "d" {'
+echo '      - name = "d" -> null'
+echo '    }'
+echo 'Plan: 1 to add, 2 to change, 1 to destroy.'
+`)
+	r := startOperation(t, s, t.TempDir(), "plan", nil)
+	waitStatus(t, s, r.ID, "succeeded")
+	path := "/api/runs/" + r.ID + "/summary"
+	if w := request(t, s, "POST", path, testToken, map[string]any{}); w.Code != 404 {
+		t.Fatalf("summary without Ollama: %d", w.Code)
+	}
+	s.ollamaURL, s.ollamaModel = ollama.URL, "test-model"
+	if w := request(t, s, "GET", "/api/config", testToken, nil); !strings.Contains(w.Body.String(), "test-model") {
+		t.Fatalf("config: %s", w.Body.String())
+	}
+	w := request(t, s, "POST", path, testToken, map[string]any{})
+	if w.Code != 200 {
+		t.Fatalf("summary: %d %s", w.Code, w.Body.String())
+	}
+	var got planSummary
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []changeRow{
+		{"aws_s3_bucket.a", "create", ""},
+		{"aws_instance.b", "update", "ami, tags"},
+		{`module.m.aws_db_instance.c["x y"]`, "replace", "engine (forces replacement)"},
+		{"aws_sqs_queue.d", "destroy", ""},
+	}
+	if got.Totals != "Plan: 1 to add, 2 to change, 1 to destroy." || got.Summary != "Adds a bucket and resizes a server." || got.Warning != "" || !slices.Equal(got.Changes, want) {
+		t.Fatalf("summary: %+v", got)
+	}
+	if strings.Contains(prompt, "hunter2") || !strings.Contains(prompt, "update aws_instance.b") {
+		t.Fatalf("prompt: %q", prompt)
+	}
+	if w := request(t, s, "POST", "/api/runs/missing/summary", testToken, map[string]any{}); w.Code != 404 {
+		t.Fatalf("missing run: %d", w.Code)
+	}
+	init := startOperation(t, s, t.TempDir(), "init", nil)
+	waitStatus(t, s, init.ID, "succeeded")
+	if w := request(t, s, "POST", "/api/runs/"+init.ID+"/summary", testToken, map[string]any{}); w.Code != 400 {
+		t.Fatalf("init summary: %d", w.Code)
+	}
+	if w := request(t, s, "POST", path, "", nil); w.Code != 401 {
+		t.Fatalf("unauthenticated summary: %d", w.Code)
+	}
+}
+
+func TestPlanSummaryKeepsTableWhenModelFails(t *testing.T) {
+	s := fixture(t, "for i in $(seq 40); do echo \"  # aws_thing.r$i will be updated in-place\"; done\n")
+	s.ollamaURL, s.ollamaModel = "http://127.0.0.1:1", "unused"
+	r := startOperation(t, s, t.TempDir(), "plan", nil)
+	waitStatus(t, s, r.ID, "succeeded")
+	w := request(t, s, "POST", "/api/runs/"+r.ID+"/summary", testToken, map[string]any{})
+	var got planSummary
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || len(got.Changes) != 40 || got.Warning == "" {
+		t.Fatalf("summary: %d %+v", w.Code, got)
+	}
+}
+
+func TestPlanSummaryWithoutChangesSkipsModel(t *testing.T) {
+	s := fixture(t, "echo 'No changes. Your infrastructure matches the configuration.'\n")
+	s.ollamaURL, s.ollamaModel = "http://127.0.0.1:1", "unused"
+	r := startOperation(t, s, t.TempDir(), "plan", nil)
+	waitStatus(t, s, r.ID, "succeeded")
+	w := request(t, s, "POST", "/api/runs/"+r.ID+"/summary", testToken, map[string]any{})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "No resource changes") {
+		t.Fatalf("summary: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestParsePlanIgnoresNestedAndNonAttributeLines(t *testing.T) {
+	rows := parsePlan(`  # aws_iam_policy.p will be updated in-place
+  ~ resource "aws_iam_policy" "p" {
+      ~ policy = jsonencode(
+          ~ {
+              + Statement = []
+            }
+        )
+      ~ tags = {
+          + "env" = "x"
+          + owner = "me"
+        }
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+
+Changes to Outputs:
+  ~ out = "a" -> "b"
+`)
+	want := []changeRow{{"aws_iam_policy.p", "update", "policy, tags"}}
+	if !slices.Equal(rows, want) {
+		t.Fatalf("rows: %+v", rows)
 	}
 }

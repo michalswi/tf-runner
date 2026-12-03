@@ -66,16 +66,18 @@ type runSeries struct {
 }
 
 type server struct {
-	mu         sync.Mutex
-	token      [32]byte
-	terraform  string
-	runs       []*run
-	active     *run
-	nextID     int
-	nextEvent  int
-	runNumbers map[runSeries]int
-	stopping   bool
-	wg         sync.WaitGroup
+	mu          sync.Mutex
+	token       [32]byte
+	terraform   string
+	ollamaURL   string
+	ollamaModel string
+	runs        []*run
+	active      *run
+	nextID      int
+	nextEvent   int
+	runNumbers  map[runSeries]int
+	stopping    bool
+	wg          sync.WaitGroup
 }
 
 func newServer(token, terraform string) (*server, error) {
@@ -136,7 +138,11 @@ func decode(w http.ResponseWriter, req *http.Request, value any) bool {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, req *http.Request) {
-		sendJSON(w, 200, map[string]string{})
+		config := map[string]string{}
+		if s.ollamaURL != "" {
+			config["summaryModel"] = s.ollamaModel
+		}
+		sendJSON(w, 200, config)
 	})
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
@@ -148,6 +154,7 @@ func (s *server) handler() http.Handler {
 		sendJSON(w, 200, items)
 	})
 	mux.HandleFunc("POST /api/runs", s.startRun)
+	mux.HandleFunc("POST /api/runs/{id}/summary", s.summary)
 	mux.HandleFunc("POST /api/runs/{id}/{action}", s.action)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
@@ -521,6 +528,12 @@ func main() {
 	s, err := newServer(os.Getenv("TFWRAP_TOKEN"), binary)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if s.ollamaURL, err = ollamaEndpoint(os.Getenv("TFWRAP_OLLAMA_URL")); err != nil {
+		log.Fatal(err)
+	}
+	if s.ollamaModel = os.Getenv("TFWRAP_OLLAMA_MODEL"); s.ollamaModel == "" {
+		s.ollamaModel = defaultOllamaModel
 	}
 	defer s.close()
 	addr := os.Getenv("TFWRAP_ADDR")

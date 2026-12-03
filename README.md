@@ -96,6 +96,15 @@ have selected.
 - **Saved in your browser:** project names, directories, and env values live in
   local storage, **unencrypted**, so anyone with your browser profile can read
   them. If another tab changes projects, reload before continuing.
+- **AI plan summary (optional, off by default):** set `TFWRAP_OLLAMA_URL`
+  (e.g. `http://localhost:11434`) to show a **Summarize with AI** button on Plan
+  and Apply runs. It opens a popup with a table of every resource, its action,
+  and the changed attributes. The table is parsed from the Terraform output;
+  only the one-sentence overview comes from the model, and only the
+  redacted resource names and actions are sent to your Ollama server, and only
+  when you click. `TFWRAP_OLLAMA_MODEL` picks the model (default
+  `hf.co/LiquidAI/LFM2.5-230M-GGUF:F16`). Small models can be wrong, so check
+  the real output before approving.
 - **No destroy button**, but a normal plan can still delete things — read it
   before approving.
 

@@ -51,6 +51,24 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 #dialog-output { display: flex; flex: 1; min-height: 0; }
 #output-dialog #output-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 #output-dialog #output { flex: 1; min-height: 120px; height: auto; }
+#summary-dialog { width: min(1000px, 94vw); height: min(700px, 88vh); max-width: 94vw; max-height: 94vh; margin: auto; padding: 22px; border: 1px solid var(--input-border); border-radius: 12px; background: var(--panel); color: inherit; resize: both; overflow: hidden; }
+#summary-dialog::backdrop { background: var(--backdrop); }
+#summary-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+#summary { flex: 1; min-height: 0; overflow: auto; }
+#summary th { position: sticky; top: 0; background: var(--panel); }
+#summary p { margin: 0 0 8px; }
+#summary .check-ok { color: #2e8b57; }
+#summary td:first-child { font-family: inherit; color: var(--muted); }
+#summary .warning { color: var(--error); }
+#summary table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#summary th, #summary td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+#summary td:nth-child(2) { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.action { display: inline-block; border-radius: 20px; padding: 2px 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); }
+.action-create { background: #2e8b57; }
+.action-update { background: #b8860b; }
+.action-replace { background: #d2691e; }
+.action-destroy { background: #c0392b; }
+.action-read { background: #3b7dd8; }
 #error, #storage-error { color: var(--error); white-space: pre-wrap; }
 .notice { margin-top: 24px; }
 input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

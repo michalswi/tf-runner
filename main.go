@@ -66,18 +66,19 @@ type runSeries struct {
 }
 
 type server struct {
-	mu          sync.Mutex
-	token       [32]byte
-	terraform   string
-	ollamaURL   string
-	ollamaModel string
-	runs        []*run
-	active      *run
-	nextID      int
-	nextEvent   int
-	runNumbers  map[runSeries]int
-	stopping    bool
-	wg          sync.WaitGroup
+	mu           sync.Mutex
+	token        [32]byte
+	terraform    string
+	profilesPath string
+	ollamaURL    string
+	ollamaModel  string
+	runs         []*run
+	active       *run
+	nextID       int
+	nextEvent    int
+	runNumbers   map[runSeries]int
+	stopping     bool
+	wg           sync.WaitGroup
 }
 
 func newServer(token, terraform string) (*server, error) {
@@ -144,6 +145,7 @@ func (s *server) handler() http.Handler {
 		}
 		sendJSON(w, 200, config)
 	})
+	mux.HandleFunc("GET /api/profiles", s.listProfiles)
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		items := make([]*run, len(s.runs))
@@ -237,9 +239,27 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		Upgrade     *bool             `json:"upgrade"`
 		Parallelism *int              `json:"parallelism"`
 		Env         map[string]string `json:"env"`
+		Profile     string            `json:"profile"`
 	}
 	if !decode(w, req, &input) {
 		return
+	}
+	if input.Profile != "" {
+		if input.Directory != "" || len(input.Env) > 0 {
+			apiError(w, 400, "a profile cannot be combined with a directory or environment variables")
+			return
+		}
+		profiles, err := s.loadProfiles()
+		if err != nil {
+			apiError(w, 400, err.Error())
+			return
+		}
+		selected, ok := profiles[input.Profile]
+		if !ok {
+			apiError(w, 400, fmt.Sprintf("profile %q not found in %s", input.Profile, s.profilesPath))
+			return
+		}
+		input.Directory, input.Env = selected.Directory, selected.Env
 	}
 	if len(input.ProjectID) > 128 || strings.ContainsAny(input.ProjectID, "\x00\r\n") {
 		apiError(w, 400, "invalid project ID")
@@ -535,6 +555,7 @@ func main() {
 	if s.ollamaModel = os.Getenv("TFWRAP_OLLAMA_MODEL"); s.ollamaModel == "" {
 		s.ollamaModel = defaultOllamaModel
 	}
+	s.profilesPath = defaultProfilesPath()
 	defer s.close()
 	addr := os.Getenv("TFWRAP_ADDR")
 	if addr == "" {

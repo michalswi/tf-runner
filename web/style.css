@@ -63,6 +63,10 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 #dialog-output { display: flex; flex: 1; min-height: 0; }
 #output-dialog #output-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 #output-dialog #output { flex: 1; min-height: 120px; height: auto; }
+#source-group { border: 0; padding: 0; margin: 0 0 16px; }
+#source-group legend { font-size: 14px; margin-bottom: 8px; padding: 0; }
+#profile-settings .row select { flex: 1; max-width: none; }
+code { font-family: ui-monospace, monospace; font-size: 12px; }
 #summary-dialog { width: min(1000px, 94vw); height: min(700px, 88vh); max-width: 94vw; max-height: 94vh; margin: auto; padding: 22px; border: 1px solid var(--input-border); border-radius: 12px; background: var(--panel); color: inherit; resize: both; overflow: hidden; }
 #summary-dialog::backdrop { background: var(--backdrop); }
 #summary-dialog[open] { display: flex; flex-direction: column; gap: 16px; }

@@ -14,6 +14,7 @@ let selectingOutput = false;
 let outputPaused = false;
 let historyRendered = "";
 const selections = new Map();
+let profileData = { path: "", profiles: [], error: "" };
 let summaryModel = "";
 let summarizing = false;
 
@@ -44,7 +45,7 @@ function saveProjects() {
 function newProject() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  return { id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "New project", directory: "", env: [{ key: "", value: "" }] };
+  return { id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "New project", directory: "", env: [{ key: "", value: "" }], source: "manual", profile: "" };
 }
 
 function project() {
@@ -100,11 +101,57 @@ function renderEnvironment() {
   $("env-rows").replaceChildren(...rows);
 }
 
+function renderProfiles() {
+  const item = project();
+  const options = profileData.profiles.map((entry) => {
+    const option = document.createElement("option");
+    option.value = entry.name;
+    option.textContent = entry.name;
+    return option;
+  });
+  const known = profileData.profiles.some((entry) => entry.name === item.profile);
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = token ? (profileData.profiles.length ? "Select a profile" : "No profiles found") : "Connect to load profiles";
+  options.unshift(placeholder);
+  if (item.profile && !known) {
+    const missing = document.createElement("option");
+    missing.value = item.profile;
+    missing.textContent = item.profile + " (not found)";
+    options.push(missing);
+  }
+  $("profile").replaceChildren(...options);
+  $("profile").value = item.profile;
+  const selected = profileData.profiles.find((entry) => entry.name === item.profile);
+  $("profile-info").textContent = profileData.error ? "Could not load profiles: " + profileData.error :
+    selected ? "Directory: " + (selected.directory || "(not set)") + ". Environment variables: " + (selected.envKeys.join(", ") || "none") + ". Values stay on the server." :
+      "Profiles are read from " + (profileData.path || "~/.tf-runner/env.json") + ".";
+}
+
+function applySource() {
+  const profileMode = project().source === "profile";
+  for (const radio of document.querySelectorAll('input[name="source"]')) radio.checked = radio.value === project().source;
+  $("manual-settings").hidden = profileMode;
+  $("profile-settings").hidden = !profileMode;
+  $("directory").required = !profileMode;
+  renderProfiles();
+}
+
+async function loadProfiles() {
+  try {
+    profileData = await api("profiles");
+  } catch (error) {
+    profileData = { path: "", profiles: [], error: error.message };
+  }
+  renderProfiles();
+}
+
 function showProject() {
   const item = project();
   $("project-name").value = item.name;
   $("directory").value = item.directory;
   renderEnvironment();
+  applySource();
   render();
 }
 
@@ -538,6 +585,20 @@ $("add-env").addEventListener("click", () => {
   $("env-key-" + (entries.length - 1)).focus();
 });
 $("all-runs").addEventListener("change", render);
+for (const radio of document.querySelectorAll('input[name="source"]')) {
+  radio.addEventListener("change", () => {
+    if (!radio.checked) return;
+    project().source = radio.value;
+    saveProjects();
+    applySource();
+  });
+}
+$("profile").addEventListener("change", () => {
+  project().profile = $("profile").value;
+  saveProjects();
+  renderProfiles();
+});
+$("reload-profiles").addEventListener("click", loadProfiles);
 
 $("connect").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -546,6 +607,7 @@ $("connect").addEventListener("submit", async (event) => {
   try {
     summaryModel = (await api("config")).summaryModel || "";
     await refresh();
+    await loadProfiles();
     $("token").value = "";
     $("connection").textContent = "Connected. Shared runs are visible to all token holders.";
     setConnected(true);
@@ -571,16 +633,22 @@ $("plan").addEventListener("submit", async (event) => {
   const projectID = currentProject;
   const operation = event.submitter?.value || "plan";
   try {
-    const env = Object.create(null);
-    for (const entry of environmentRows()) {
-      const key = entry.key.trim();
-      if (!key && entry.value === "") continue;
-      if (!key) throw new Error("Enter a key for each environment variable value.");
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid environment variable name: " + key);
-      if (Object.hasOwn(env, key)) throw new Error("Duplicate environment variable: " + key);
-      env[key] = entry.value;
+    let body;
+    if (project().source === "profile") {
+      if (!project().profile) throw new Error("Select a profile first.");
+      body = { projectId: projectID, operation, profile: project().profile };
+    } else {
+      const env = Object.create(null);
+      for (const entry of environmentRows()) {
+        const key = entry.key.trim();
+        if (!key && entry.value === "") continue;
+        if (!key) throw new Error("Enter a key for each environment variable value.");
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid environment variable name: " + key);
+        if (Object.hasOwn(env, key)) throw new Error("Duplicate environment variable: " + key);
+        env[key] = entry.value;
+      }
+      body = { directory: $("directory").value, projectId: projectID, operation, env };
     }
-    const body = { directory: $("directory").value, projectId: projectID, operation, env };
     if (operation === "init") body.upgrade = $("upgrade").checked;
     else {
       const parallelism = $("parallelism-enabled").checked ? $("parallelism").valueAsNumber : 0;
@@ -659,8 +727,10 @@ try {
     new Set(projects.map((item) => item.id)).size !== projects.length) {
     throw new Error("Saved project data is invalid.");
   }
-  projects = projects.map(({ id, name, directory, env }) => ({
+  projects = projects.map(({ id, name, directory, env, source, profile }) => ({
     id, name, directory,
+    source: source === "profile" ? "profile" : "manual",
+    profile: typeof profile === "string" ? profile : "",
     env: env === undefined ? [{ key: "", value: "" }] : env.map(({ key, value }) => ({ key, value })),
   }));
   currentProject = projects[0].id;
@@ -669,7 +739,7 @@ try {
   showProject();
 } catch (error) {
   showError(new Error("Could not load projects in this browser: " + error.message));
-  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "init", "plan-button", "apply"]) $(id).disabled = true;
+  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "profile", "reload-profiles", "init", "plan-button", "apply"]) $(id).disabled = true;
 }
 
 window.addEventListener("storage", (event) => {

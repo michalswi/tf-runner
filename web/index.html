@@ -46,13 +46,26 @@
         <input id="parallelism" type="number" min="1" step="1" value="100" required aria-describedby="parallelism-hint">
         <p id="parallelism-hint">Uncheck to use Terraform's default parallelism. Each new Plan or Apply uses the current value.</p>
         <form id="plan">
-          <label for="directory">Terraform directory</label>
-          <input id="directory" required placeholder="/absolute/path/to/terraform/project">
-          <p>Enter an absolute path on the server. In Docker, use the path inside the container.</p>
-          <div id="env-label">Environment variables</div>
-          <div id="env-rows" role="group" aria-labelledby="env-label"></div>
-          <button id="add-env" class="secondary" type="button">Add environment variable</button>
-          <p>Values are literal, not shell expressions.</p>
+          <fieldset id="source-group">
+            <legend>Settings source</legend>
+            <label class="checkbox"><input type="radio" name="source" value="manual" checked> Directory and key/value variables (saved in this browser)</label>
+            <label class="checkbox"><input type="radio" name="source" value="profile"> JSON profile (<code>~/.tf-runner/env.json</code> on the server)</label>
+          </fieldset>
+          <div id="manual-settings">
+            <label for="directory">Terraform directory</label>
+            <input id="directory" required placeholder="/absolute/path/to/terraform/project">
+            <p>Enter an absolute path on the server. In Docker, use the path inside the container.</p>
+            <div id="env-label">Environment variables</div>
+            <div id="env-rows" role="group" aria-labelledby="env-label"></div>
+            <button id="add-env" class="secondary" type="button">Add environment variable</button>
+            <p>Values are literal, not shell expressions.</p>
+          </div>
+          <div id="profile-settings" hidden>
+            <label for="profile">Profile</label>
+            <div class="row"><select id="profile"></select><button id="reload-profiles" class="secondary" type="button">Reload</button></div>
+            <p id="profile-info"></p>
+            <p>The file maps profile names to a directory and env variables: <code>{"prod": {"directory": "/path", "env": {"KEY": "value"}}}</code>. It is read on the server for each run, so values never reach the browser. Restrict it with <code>chmod 600</code>.</p>
+          </div>
         </form>
         </div>
       </section>

@@ -878,3 +878,54 @@ Changes to Outputs:
 		t.Fatalf("rows: %+v", rows)
 	}
 }
+
+func TestEnvironmentProfiles(t *testing.T) {
+	s := fixture(t, "echo \"value=$MYVAR\"\n")
+	dir := t.TempDir()
+	s.profilesPath = filepath.Join(t.TempDir(), "env.json")
+	if w := request(t, s, "GET", "/api/profiles", testToken, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"profiles":[]`) {
+		t.Fatalf("missing file: %d %s", w.Code, w.Body.String())
+	}
+	file := `{"prod":{"directory":` + jsonString(dir) + `,"env":{"MYVAR":"sekret-value-123","A":"1"}},"empty":{"directory":""}}`
+	if err := os.WriteFile(s.profilesPath, []byte(file), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := request(t, s, "GET", "/api/profiles", testToken, nil)
+	if strings.Contains(w.Body.String(), "sekret") || !strings.Contains(w.Body.String(), `"envKeys":["A","MYVAR"]`) {
+		t.Fatalf("profile list: %s", w.Body.String())
+	}
+	w = request(t, s, "POST", "/api/runs", testToken, map[string]any{"profile": "prod", "operation": "plan"})
+	if w.Code != 202 {
+		t.Fatalf("profile run: %d %s", w.Code, w.Body.String())
+	}
+	var r run
+	if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	r = waitStatus(t, s, r.ID, "succeeded")
+	resolved, _ := filepath.EvalSymlinks(dir)
+	if r.Directory != resolved || strings.Contains(r.Output, "sekret") || !strings.Contains(r.Output, "value=[redacted]") {
+		t.Fatalf("profile run: %+v", r)
+	}
+	for name, body := range map[string]map[string]any{
+		"unknown":  {"profile": "nope"},
+		"no dir":   {"profile": "empty"},
+		"combined": {"profile": "prod", "directory": dir},
+		"env":      {"profile": "prod", "env": map[string]string{"X": "y"}},
+	} {
+		if w := request(t, s, "POST", "/api/runs", testToken, body); w.Code != 400 {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if err := os.WriteFile(s.profilesPath, []byte(`{"prod":{"dir":"x"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(t, s, "GET", "/api/profiles", testToken, nil); !strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("invalid file not reported: %s", w.Body.String())
+	}
+}
+
+func jsonString(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}

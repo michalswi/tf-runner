@@ -69,7 +69,9 @@ env var.
 1. **Add a project** — a name plus the absolute path to a directory on the
    *server*. Nothing is uploaded from your browser.
 2. **Add env vars** — one key and one literal value per row, e.g. `TF_VAR_region`
-   and `eu-west-1`. No quotes, no `export`.
+   and `eu-west-1`. No quotes, no `export`. Or switch the project's **Settings
+   source** to a JSON profile that supplies the directory and env vars from the
+   server (see [environment and credentials](#environment-and-credentials)).
 3. **Init** — `-upgrade` is on by default; untick it to skip upgrades.
 4. **Plan** *(optional)* — a preview. `-parallelism=100` by default; change it or
    untick it to use Terraform's default.
@@ -93,18 +95,27 @@ have selected.
   from the app are tracked, and counters reset on restart.
 - **Show all shared runs** reveals runs from other browsers or projects. Tabs are
   for organising, not access control.
-- **Saved in your browser:** project names, directories, and env values live in
+- **Collapsible panels:** Connect, Projects (`▲`/`▼`) and Terraform (`<<`/`>>`)
+  can be collapsed to give the output more room. The state is remembered in the
+  browser. A dot next to **Connect** is green while the server is reachable and
+  red otherwise.
+- **Saved in your browser:** project names, directories, env values, the chosen
+  settings source and profile name, and the collapsed state of panels live in
   local storage, **unencrypted**, so anyone with your browser profile can read
-  them. If another tab changes projects, reload before continuing.
+  them. Profile *values* are never sent to the browser. If another tab changes
+  projects, reload before continuing.
 - **AI plan summary (optional, off by default):** set `TFWRAP_OLLAMA_URL`
   (e.g. `http://localhost:11434`) to show a **Summarize with AI** button on Plan
-  and Apply runs. It opens a popup with a table of every resource, its action,
-  and the changed attributes. The table is parsed from the Terraform output;
-  only the one-sentence overview comes from the model, and only the
-  redacted resource names and actions are sent to your Ollama server, and only
-  when you click. `TFWRAP_OLLAMA_MODEL` picks the model (default
-  `hf.co/LiquidAI/LFM2.5-230M-GGUF:F16`). Small models can be wrong, so check
-  the real output before approving.
+  and Apply runs. It opens a popup with a numbered (**Nr**) table of every
+  resource, its action, and the changed attributes, which you can filter by
+  action and sort by resource or action. A line above the table checks its
+  counts against Terraform's own `Plan: X to add, Y to change, Z to destroy.`
+  line; read-only data sources are listed but not counted. The table is parsed
+  from the Terraform output. Only the one-sentence overview comes from the model,
+  and only the redacted resource names and actions are sent to your Ollama
+  server, and only when you click. `TFWRAP_OLLAMA_MODEL` picks the model
+  (default `hf.co/LiquidAI/LFM2.5-230M-GGUF:F16`). Small models can be wrong, so
+  check the real output before approving.
 - **No destroy button**, but a normal plan can still delete things — read it
   before approving.
 
@@ -113,6 +124,16 @@ have selected.
 - Pass inputs as env vars (including `TF_VAR_*`) or in your Terraform config.
   Approval is the only interactive prompt; if Terraform stops at another one,
   cancel and fix the config.
+- **Two ways to set the directory and env vars, chosen per project tab:**
+  key/value rows (saved in your browser), or a **JSON profile** from
+  `~/.tf-runner/env.json` on the server:
+  ```json
+  { "prod": { "directory": "/srv/infra/prod", "env": { "TF_VAR_region": "eu-west-1" } },
+    "test": { "directory": "/srv/infra/test", "env": {} } }
+  ```
+  The file is re-read for every run, and the UI only receives profile names,
+  directories, and variable names, never values. Run `chmod 600` on it. The
+  same reserved-variable rules and output redaction apply.
 - **Not inherited:** the server's cloud credentials and the access token.
   **Inherited:** `PATH`, `HOME`, temp dir, locale, certificate settings, and
   `SSH_AUTH_SOCK`. Project values override inherited ones. Providers may still
@@ -162,7 +183,8 @@ its own container path.
   and instances aren't coordinated.
 - **Memory only on the server.** Run history and credentials stay in process
   memory, and each run's credentials are released when it finishes. Output and
-  metadata are visible to all token holders.
+  metadata are visible to all token holders. The exception is the optional
+  `~/.tf-runner/env.json`, which you keep on disk in plain text.
 - **Best-effort redaction.** Supplied env values are masked by exact string match
   in API output. Partial, encoded, or transformed values, and secrets from other
   sources, can still leak. Don't feed logs to an external AI model without
@@ -170,7 +192,7 @@ its own container path.
 - **Retention:** the last 20 runs, about 1 MiB of output each, lost on restart.
   Operations time out after one hour.
 - **Future work:** PostgreSQL-backed users, per-user isolation, durable audit
-  history, secret management, and AI-assisted plan explanations.
+  history, and secret management.
 
 ## \# validate
 

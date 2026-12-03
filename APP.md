@@ -37,6 +37,19 @@ operation.
   (when changes are proposed), then applying and succeeded. Rejection cancels
   the apply. Operations can also fail or be cancelled. Waiting for approval
   occupies the single operation slot.
+- Projects can alternatively use a named profile (directory plus env vars) from
+  `~/.tf-runner/env.json` (`profiles.go`), chosen per project tab. The server
+  reads it for each run and only lists profile names, directories, and variable
+  names to the browser, never values. Profile values go through the same
+  reserved-variable checks and redaction as browser-supplied ones.
+- The optional plan summary (`summary.go`, enabled by `TFWRAP_OLLAMA_URL`) is
+  requested per run via `POST /api/runs/{id}/summary`. The server parses the
+  redacted plan output into a numbered table of resources, actions, and changed
+  attributes, so the model cannot drop or invent rows. The model (Ollama,
+  `TFWRAP_OLLAMA_MODEL`) only writes a short overview sentence from the action
+  and resource list; if it fails, the table is still returned with a warning.
+  The UI shows the result in a popup with action filtering, sorting, and a
+  check of the table's counts against Terraform's `Plan:` line.
 - Server run history and credentials are held in memory; per-project browser
   environment values, including credentials, persist in local storage without
   application encryption. Run environments are released on completion.
@@ -65,3 +78,6 @@ operation.
   only when a user requests it.
 - Keep the single-binary, embedded-UI design unless a change is requested.
   Update relevant documentation and tests when behavior changes.
+- Never send profile or environment values to the browser or to the LLM; only
+  names and redacted plan text may leave the server's control, and only through
+  the explicit summary request.

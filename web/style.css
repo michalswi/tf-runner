@@ -19,6 +19,7 @@ main { max-width: 1500px; margin: auto; padding: 28px 5%; }
 .dot.connected { background: #2e9d5b; }
 .projects { margin-top: 20px; }
 .collapsible > .row { margin-bottom: 18px; }
+.collapsible > .row h2 { cursor: pointer; user-select: none; }
 .collapsible.collapsed > .row { margin-bottom: 0; }
 .collapsible.collapsed > div[id$="-body"] { display: none; }
 .workspace.terraform-collapsed { grid-template-columns: auto minmax(350px, 1fr); }

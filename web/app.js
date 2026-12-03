@@ -457,6 +457,8 @@ function collapsiblePanel(name, title) {
     }
   }
   toggle.addEventListener("click", () => set(!panel.classList.contains("collapsed")));
+  // The heading is a mouse shortcut; the button stays the keyboard- and screen-reader-accessible control.
+  panel.querySelector(":scope > .row h2").addEventListener("click", () => toggle.click());
   // Hidden fields cannot show validation messages, so reveal them when a submit is blocked.
   panel.addEventListener("invalid", () => {
     if (panel.classList.contains("collapsed")) set(false, false);

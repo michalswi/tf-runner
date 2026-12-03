@@ -114,8 +114,7 @@ have selected.
   from the Terraform output. Only the one-sentence overview comes from the model,
   and only the redacted resource names and actions are sent to your Ollama
   server, and only when you click. `TFWRAP_OLLAMA_MODEL` picks the model
-  (default `hf.co/LiquidAI/LFM2.5-230M-GGUF:F16`). Small models can be wrong, so
-  check the real output before approving.
+  (default `hf.co/LiquidAI/LFM2.5-230M-GGUF:F16`).
 - **No destroy button**, but a normal plan can still delete things — read it
   before approving.
 

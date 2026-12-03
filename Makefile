@@ -1,7 +1,7 @@
 GOLANG_VERSION := 1.26.10
 
 APP_NAME := tf-runner
-APP_VERSION := 0.1.1
+APP_VERSION := 0.2.1
 
 .DEFAULT_GOAL := help
 .PHONY: build build-mac build-linux

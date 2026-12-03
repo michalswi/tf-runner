@@ -886,7 +886,7 @@ func TestEnvironmentProfiles(t *testing.T) {
 	if w := request(t, s, "GET", "/api/profiles", testToken, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"profiles":[]`) {
 		t.Fatalf("missing file: %d %s", w.Code, w.Body.String())
 	}
-	file := `{"prod":{"directory":` + jsonString(dir) + `,"env":{"MYVAR":"sekret-value-123","A":"1"}},"empty":{"directory":""}}`
+	file := `{"prod":{"directory":` + jsonString(dir) + `,"env":{"MYVAR":"sekret-value-123","A":"other-value-xyz"}},"empty":{"directory":""}}`
 	if err := os.WriteFile(s.profilesPath, []byte(file), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -52,6 +52,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .row h2 { margin: 0; }
 .execution > .row { margin-bottom: 18px; }
 select { width: auto; max-width: 50%; }
+#github-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); text-decoration: none; white-space: nowrap; }
+#github-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
 .badge { border: 1px solid var(--badge-border); color: var(--badge-fg); border-radius: 20px; font-size: 12px; padding: 6px 12px; }
 pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; height: 440px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin-bottom: 0; }

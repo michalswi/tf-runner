@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -66,16 +67,20 @@ type runSeries struct {
 }
 
 type server struct {
-	mu         sync.Mutex
-	token      [32]byte
-	terraform  string
-	runs       []*run
-	active     *run
-	nextID     int
-	nextEvent  int
-	runNumbers map[runSeries]int
-	stopping   bool
-	wg         sync.WaitGroup
+	mu           sync.Mutex
+	token        [32]byte
+	terraform    string
+	profilesPath string
+	noApply      bool
+	ollamaURL    string
+	ollamaModel  string
+	runs         []*run
+	active       *run
+	nextID       int
+	nextEvent    int
+	runNumbers   map[runSeries]int
+	stopping     bool
+	wg           sync.WaitGroup
 }
 
 func newServer(token, terraform string) (*server, error) {
@@ -136,8 +141,16 @@ func decode(w http.ResponseWriter, req *http.Request, value any) bool {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, req *http.Request) {
-		sendJSON(w, 200, map[string]string{})
+		config := map[string]string{}
+		if s.ollamaURL != "" {
+			config["explainModel"] = s.ollamaModel
+		}
+		if s.noApply {
+			config["applyDisabled"] = "true"
+		}
+		sendJSON(w, 200, config)
 	})
+	mux.HandleFunc("GET /api/profiles", s.listProfiles)
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		items := make([]*run, len(s.runs))
@@ -148,6 +161,8 @@ func (s *server) handler() http.Handler {
 		sendJSON(w, 200, items)
 	})
 	mux.HandleFunc("POST /api/runs", s.startRun)
+	mux.HandleFunc("POST /api/runs/{id}/summary", s.summary)
+	mux.HandleFunc("POST /api/runs/{id}/explain", s.explainChange)
 	mux.HandleFunc("POST /api/runs/{id}/{action}", s.action)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
@@ -230,9 +245,27 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		Upgrade     *bool             `json:"upgrade"`
 		Parallelism *int              `json:"parallelism"`
 		Env         map[string]string `json:"env"`
+		Profile     string            `json:"profile"`
 	}
 	if !decode(w, req, &input) {
 		return
+	}
+	if input.Profile != "" {
+		if input.Directory != "" || len(input.Env) > 0 {
+			apiError(w, 400, "a profile cannot be combined with a directory or environment variables")
+			return
+		}
+		profiles, err := s.loadProfiles()
+		if err != nil {
+			apiError(w, 400, err.Error())
+			return
+		}
+		selected, ok := profiles[input.Profile]
+		if !ok {
+			apiError(w, 400, fmt.Sprintf("profile %q not found in %s", input.Profile, s.profilesPath))
+			return
+		}
+		input.Directory, input.Env = selected.Directory, selected.Env
 	}
 	if len(input.ProjectID) > 128 || strings.ContainsAny(input.ProjectID, "\x00\r\n") {
 		apiError(w, 400, "invalid project ID")
@@ -243,6 +276,10 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	}
 	if input.Operation != "init" && input.Operation != "plan" && input.Operation != "apply" {
 		apiError(w, 400, "operation must be init, plan, or apply")
+		return
+	}
+	if input.Operation == "apply" && s.noApply {
+		apiError(w, 403, "apply is disabled: the server was started with -no-apply")
 		return
 	}
 	if input.Operation != "init" && input.Upgrade != nil {
@@ -514,6 +551,8 @@ func (s *server) close() {
 }
 
 func main() {
+	noApply := flag.Bool("no-apply", false, "refuse every apply request; the only way to allow apply is to restart without this flag")
+	flag.Parse()
 	binary, err := exec.LookPath("terraform")
 	if err != nil {
 		log.Fatal("terraform must be installed and available on PATH")
@@ -522,6 +561,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if s.ollamaURL, err = ollamaEndpoint(os.Getenv("TFWRAP_OLLAMA_URL")); err != nil {
+		log.Fatal(err)
+	}
+	if s.ollamaModel = os.Getenv("TFWRAP_OLLAMA_MODEL"); s.ollamaModel == "" {
+		s.ollamaModel = defaultOllamaModel
+	}
+	s.noApply = *noApply
+	if s.noApply {
+		log.Print("apply is disabled (-no-apply); Init and Plan only")
+	}
+	s.profilesPath = defaultProfilesPath()
 	defer s.close()
 	addr := os.Getenv("TFWRAP_ADDR")
 	if addr == "" {

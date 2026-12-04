@@ -15,7 +15,20 @@ header p { margin: 5px 0 0; }
 main { max-width: 1500px; margin: auto; padding: 28px 5%; }
 .workspace { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(350px, 2fr); gap: 20px; margin-top: 20px; }
 .panel { border: 1px solid var(--border); border-radius: 12px; padding: 22px; background: var(--panel); min-width: 0; }
+.dot { display: inline-block; width: 12px; height: 12px; margin-left: 8px; border-radius: 50%; background: #d64545; vertical-align: middle; }
+.dot.connected { background: #2e9d5b; }
 .projects { margin-top: 20px; }
+.collapsible > .row { margin-bottom: 18px; }
+.collapsible > .row h2 { cursor: pointer; user-select: none; }
+.collapsible.collapsed > .row { margin-bottom: 0; }
+.collapsible.collapsed > div[id$="-body"] { display: none; }
+.workspace.terraform-collapsed { grid-template-columns: auto minmax(350px, 1fr); }
+#terraform-panel > .row { margin-bottom: 18px; }
+.terraform-collapsed #terraform-panel { padding: 12px; }
+.terraform-collapsed #terraform-panel > .row { flex-direction: column; margin-bottom: 0; }
+.terraform-collapsed #terraform-panel h2 { writing-mode: vertical-rl; margin-top: 8px; }
+.terraform-collapsed #terraform-toggle { padding: 8px 10px; }
+#terraform-body[hidden] { display: none; }
 .project-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .tabs button { background: var(--btn2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -35,11 +48,21 @@ textarea, pre { font-family: ui-monospace, monospace; font-size: 13px; }
 textarea { resize: vertical; }
 button { border: 0; border-radius: 6px; padding: 11px 16px; background: #8d72ef; color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap; }
 button.secondary { background: var(--btn2); }
+input:disabled { opacity: .45; cursor: not-allowed; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .row h2 { margin: 0; }
 .execution > .row { margin-bottom: 18px; }
+/* The Terraform panel sets the row height; Execution stretches to match. The output is absolutely positioned
+   inside its box, so long output scrolls and never makes the panels taller. */
+.execution { display: flex; flex-direction: column; }
+.execution #output-home { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.execution #output-home #output-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.output-box { position: relative; flex: 1; min-height: 240px; }
+.output-box pre { position: absolute; inset: 0; height: auto; }
 select { width: auto; max-width: 50%; }
+#github-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); text-decoration: none; white-space: nowrap; }
+#github-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
 .badge { border: 1px solid var(--badge-border); color: var(--badge-fg); border-radius: 20px; font-size: 12px; padding: 6px 12px; }
 pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; height: 440px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin-bottom: 0; }
@@ -50,10 +73,42 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 #output-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
 #dialog-output { display: flex; flex: 1; min-height: 0; }
 #output-dialog #output-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-#output-dialog #output { flex: 1; min-height: 120px; height: auto; }
+#output-dialog .output-box { flex: 1; min-height: 120px; }
+#source-group { border: 0; padding: 0; margin: 0 0 16px; }
+#source-group legend { font-size: 14px; margin-bottom: 8px; padding: 0; }
+#profile-settings .row select { flex: 1; max-width: none; }
+code { font-family: ui-monospace, monospace; font-size: 12px; }
+#summary-dialog { width: min(1000px, 94vw); height: min(700px, 88vh); max-width: 94vw; max-height: 94vh; margin: auto; padding: 22px; border: 1px solid var(--input-border); border-radius: 12px; background: var(--panel); color: inherit; resize: both; overflow: hidden; }
+#summary-dialog::backdrop { background: var(--backdrop); }
+#summary-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+#summary { flex: 1; min-height: 0; overflow: auto; }
+#summary th { position: sticky; top: 0; background: var(--panel); }
+#summary p { margin: 0 0 8px; }
+#summary .check-ok { color: #2e8b57; }
+#summary td:first-child { font-family: inherit; color: var(--muted); }
+#summary button.sort { background: none; color: inherit; padding: 0; font: inherit; font-weight: 700; }
+#summary .table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 8px; }
+#summary .table-toolbar p { margin: 0; }
+#summary .filter { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+#summary .filter select { width: auto; padding: 6px 10px; }
+#summary .explain-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#summary button.explain { padding: 3px 10px; font-size: 12px; }
+#summary tr.explanation td { padding-top: 0; color: var(--muted); }
+#summary tr.explanation td.warning { color: var(--error); }
+#summary .warning { color: var(--error); }
+#summary table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#summary th, #summary td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+#summary td:nth-child(2) { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.action { display: inline-block; border-radius: 20px; padding: 2px 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); }
+.action-create { background: #2e8b57; }
+.action-update { background: #b8860b; }
+.action-replace { background: #d2691e; }
+.action-destroy { background: #c0392b; }
+.action-read { background: #3b7dd8; }
 #error, #storage-error { color: var(--error); white-space: pre-wrap; }
 .notice { margin-top: 24px; }
 input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } .header-actions #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
+@media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } .output-box { flex: none; height: 440px; } .header-actions #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
 .badge { display: none; } .execution .row { flex-wrap: wrap; } }
 @media (max-width: 550px) { .env-row { grid-template-columns: 1fr; } }
+@media (max-width: 850px) { .terraform-collapsed #terraform-panel > .row { flex-direction: row; } .terraform-collapsed #terraform-panel h2 { writing-mode: horizontal-tb; margin-top: 0; } }

@@ -10,15 +10,18 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header><div class="logo">TF-r</div><div><h1>Terraform Runner</h1><p>Init. Plan. Apply with approval.</p></div><div class="header-actions"><span class="badge">Trusted team workspace</span><button type="button" id="theme-toggle" class="secondary">Theme: Auto</button></div></header>
+  <header><div class="logo">TF-r</div><div><h1>Terraform Runner</h1><p>Init. Plan. Apply with approval.</p></div><div class="header-actions"><span class="badge">Trusted team workspace</span><button type="button" id="theme-toggle" class="secondary">Theme: Auto</button><a id="github-link" class="button secondary" href="https://github.com/michalswi/tf-runner" target="_blank" rel="noopener noreferrer" aria-label="tf-runner on GitHub (opens in a new tab)" title="tf-runner on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0,0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> GitHub</a></div></header>
   <main>
-    <section class="panel">
-      <h2>Connect</h2>
+    <section id="connect-panel" class="panel collapsible">
+      <div class="row"><h2>Connect <span id="connection-dot" class="dot" role="img" aria-label="Not connected" title="Not connected"></span></h2><button id="connect-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="connect-body" aria-label="Collapse Connect" title="Collapse Connect">&#9650;</button></div>
+      <div id="connect-body">
       <form id="connect"><label for="token">Access token</label><div class="row"><input id="token" type="password" autocomplete="off" required placeholder="Server access token"><button>Connect</button></div></form>
       <p id="connection">Not connected. Your token stays in this page's memory.</p>
+      </div>
     </section>
-    <section class="panel projects" aria-label="Projects">
-      <h2>Projects</h2>
+    <section id="projects-panel" class="panel projects collapsible" aria-label="Projects">
+      <div class="row"><h2>Projects</h2><button id="projects-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="projects-body" aria-label="Collapse Projects" title="Collapse Projects">&#9650;</button></div>
+      <div id="projects-body">
       <div class="project-actions">
         <button id="add-project" type="button">Add project</button>
         <button id="remove-project" class="secondary" type="button">Remove project</button>
@@ -31,24 +34,43 @@
       </div>
       <p>Project names, directories, and environment values are saved in this browser. Values, including credentials, are stored without application encryption and may be readable by anyone with access to this browser profile.</p>
       <p id="storage-error" role="alert"></p>
+      </div>
     </section>
     <div class="workspace">
-      <section class="panel">
-        <h2>Terraform</h2>
+      <section id="terraform-panel" class="panel">
+        <div class="row"><h2>Terraform</h2><button id="terraform-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="terraform-body" aria-label="Collapse Terraform settings" title="Collapse Terraform settings">&lt;&lt;</button></div>
+        <div id="terraform-body">
         <label class="checkbox"><input id="upgrade" type="checkbox" checked> Upgrade providers and modules during init (-upgrade)</label>
         <label class="checkbox"><input id="parallelism-enabled" type="checkbox" checked> Set parallelism for Plan and Apply</label>
         <label for="parallelism">Parallelism</label>
         <input id="parallelism" type="number" min="1" step="1" value="100" required aria-describedby="parallelism-hint">
         <p id="parallelism-hint">Uncheck to use Terraform's default parallelism. Each new Plan or Apply uses the current value.</p>
+        <label for="llm-model">LLM model</label>
+        <input id="llm-model" type="text" value="qwen3.5:0.8b" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="llm-hint" disabled>
+        <p id="llm-hint">Disabled: the server has no TFWRAP_OLLAMA_URL set.</p>
         <form id="plan">
-          <label for="directory">Terraform directory</label>
-          <input id="directory" required placeholder="/absolute/path/to/terraform/project">
-          <p>Enter an absolute path on the server. In Docker, use the path inside the container.</p>
-          <div id="env-label">Environment variables</div>
-          <div id="env-rows" role="group" aria-labelledby="env-label"></div>
-          <button id="add-env" class="secondary" type="button">Add environment variable</button>
-          <p>Values are literal, not shell expressions.</p>
+          <fieldset id="source-group">
+            <legend>Settings source</legend>
+            <label class="checkbox"><input type="radio" name="source" value="manual" checked> Directory and key/value variables (saved in this browser)</label>
+            <label class="checkbox"><input type="radio" name="source" value="profile"> JSON profile (<code>~/.tf-runner/env.json</code> on the server)</label>
+          </fieldset>
+          <div id="manual-settings">
+            <label for="directory">Terraform directory</label>
+            <input id="directory" required placeholder="/absolute/path/to/terraform/project">
+            <p>Enter an absolute path on the server. In Docker, use the path inside the container.</p>
+            <div id="env-label">Environment variables</div>
+            <div id="env-rows" role="group" aria-labelledby="env-label"></div>
+            <button id="add-env" class="secondary" type="button">Add environment variable</button>
+            <p>Values are literal, not shell expressions.</p>
+          </div>
+          <div id="profile-settings" hidden>
+            <label for="profile">Profile</label>
+            <div class="row"><select id="profile"></select><button id="reload-profiles" class="secondary" type="button">Reload</button></div>
+            <p id="profile-info"></p>
+            <p>The file maps profile names to a directory and env variables: <code>{"prod": {"directory": "/path", "env": {"KEY": "value"}}}</code>. It is read on the server for each run, so values never reach the browser. Restrict it with <code>chmod 600</code>.</p>
+          </div>
         </form>
+        </div>
       </section>
       <section class="panel execution">
         <div class="row"><h2>Execution</h2><select id="runs" aria-label="Select run"><option value="">No runs yet</option></select></div>
@@ -71,6 +93,7 @@
             <div class="output-toolbar">
               <button id="copy-output" class="secondary" type="button" disabled>Copy output</button>
               <button id="cancel" class="secondary" type="button" disabled>Cancel</button>
+              <button id="summarize" class="secondary" type="button" disabled>Summarize output</button>
               <span id="copy-status" role="status"></span>
               <button id="expand-output" class="secondary" type="button" aria-label="Open resizable output popup" aria-haspopup="dialog" aria-controls="output-dialog" aria-expanded="false" disabled>Expand</button>
             </div>
@@ -83,13 +106,20 @@
                 <button id="reject" class="secondary" type="button" disabled>Reject</button>
               </div>
             </section>
-            <pre id="output" aria-label="Terraform output"></pre>
+            <div class="output-box"><pre id="output" aria-label="Terraform output"></pre></div>
           </div>
         </div>
       </section>
     </div>
     <p class="notice">Terraform can modify real infrastructure. Only trusted operators should have access. Init, Plan, and Apply run independently; Init is never automatic. Apply generates its own plan and waits for approval when changes are proposed. Review its output before approving. Cancelling does not roll back changes.</p>
   </main>
+  <dialog id="summary-dialog" aria-labelledby="summary-dialog-title">
+    <div class="row">
+      <h2 id="summary-dialog-title">Plan summary</h2>
+      <button id="close-summary" class="secondary" type="button" autofocus>Close</button>
+    </div>
+    <div id="summary"></div>
+  </dialog>
   <dialog id="output-dialog" aria-labelledby="output-dialog-title">
     <div class="row">
       <h2 id="output-dialog-title">Terraform output</h2>

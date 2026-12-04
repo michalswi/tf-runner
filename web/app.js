@@ -14,6 +14,12 @@ let selectingOutput = false;
 let outputPaused = false;
 let historyRendered = "";
 const selections = new Map();
+let profileData = { path: "", profiles: [], error: "" };
+let explainModel = "";
+let applyDisabled = false;
+const modelKey = "tf-wrapper-llm-model";
+const defaultModel = "qwen3.5:0.8b";
+let summarizing = false;
 
 function showError(error) {
   $("error").textContent = error.message;
@@ -42,7 +48,7 @@ function saveProjects() {
 function newProject() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  return { id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "New project", directory: "", env: [{ key: "", value: "" }] };
+  return { id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "New project", directory: "", env: [{ key: "", value: "" }], source: "manual", profile: "" };
 }
 
 function project() {
@@ -98,11 +104,57 @@ function renderEnvironment() {
   $("env-rows").replaceChildren(...rows);
 }
 
+function renderProfiles() {
+  const item = project();
+  const options = profileData.profiles.map((entry) => {
+    const option = document.createElement("option");
+    option.value = entry.name;
+    option.textContent = entry.name;
+    return option;
+  });
+  const known = profileData.profiles.some((entry) => entry.name === item.profile);
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = token ? (profileData.profiles.length ? "Select a profile" : "No profiles found") : "Connect to load profiles";
+  options.unshift(placeholder);
+  if (item.profile && !known) {
+    const missing = document.createElement("option");
+    missing.value = item.profile;
+    missing.textContent = item.profile + " (not found)";
+    options.push(missing);
+  }
+  $("profile").replaceChildren(...options);
+  $("profile").value = item.profile;
+  const selected = profileData.profiles.find((entry) => entry.name === item.profile);
+  $("profile-info").textContent = profileData.error ? "Could not load profiles: " + profileData.error :
+    selected ? "Directory: " + (selected.directory || "(not set)") + ". Environment variables: " + (selected.envKeys.join(", ") || "none") + ". Values stay on the server." :
+      "Profiles are read from " + (profileData.path || "~/.tf-runner/env.json") + ".";
+}
+
+function applySource() {
+  const profileMode = project().source === "profile";
+  for (const radio of document.querySelectorAll('input[name="source"]')) radio.checked = radio.value === project().source;
+  $("manual-settings").hidden = profileMode;
+  $("profile-settings").hidden = !profileMode;
+  $("directory").required = !profileMode;
+  renderProfiles();
+}
+
+async function loadProfiles() {
+  try {
+    profileData = await api("profiles");
+  } catch (error) {
+    profileData = { path: "", profiles: [], error: error.message };
+  }
+  renderProfiles();
+}
+
 function showProject() {
   const item = project();
   $("project-name").value = item.name;
   $("directory").value = item.directory;
   renderEnvironment();
+  applySource();
   render();
 }
 
@@ -134,6 +186,173 @@ async function api(path, body) {
 
 function runLabel(run) {
   return run.operation[0].toUpperCase() + run.operation.slice(1) + " #" + run.number;
+}
+
+// Compares the table with Terraform's own "Plan: X to add, Y to change, Z to destroy." line.
+function planCountCheck(data) {
+  const planned = /Plan: (\d+) to add, (\d+) to change, (\d+) to destroy/.exec(data.totals || "");
+  if (!planned) return null;
+  const count = (...actions) => data.changes.filter((change) => actions.includes(change.action)).length;
+  const table = [count("create", "replace"), count("update"), count("destroy", "replace")];
+  const matches = table.every((value, i) => value === Number(planned[i + 1]));
+  const reads = count("read");
+  const check = document.createElement("p");
+  check.className = matches ? "check-ok" : "warning";
+  check.textContent = (matches ? "\u2713 Table matches the Terraform plan: " : "\u26A0 Table does not match the Terraform plan (" + planned[0].slice(6) + "); table counts: ") +
+    table[0] + " to add, " + table[1] + " to change, " + table[2] + " to destroy" +
+    (reads ? ". " + reads + " read-only data source row(s) are not counted by Terraform." : ".");
+  return check;
+}
+
+function renderSummary(data, runId) {
+  const nodes = [];
+  const caption = document.createElement("p");
+  caption.textContent = data.totals || "";
+  const note = document.createElement("p");
+  note.textContent = "The table is parsed from the Terraform output." +
+    (explainModel ? " Use Explain on a row for an LLM-generated description of that change." : "");
+  nodes.push(caption, note);
+  const check = planCountCheck(data);
+  if (check) nodes.push(check);
+  if (data.changes.length) nodes.push(changesTable(data.changes, runId));
+  $("summary").replaceChildren(...nodes);
+}
+
+const actionNames = ["create", "update", "replace", "destroy", "read"];
+
+// Builds the changes table once; filtering and sorting only rebuild the body so focus stays on the controls.
+function changesTable(changes, runId) {
+  const rows = changes.map((change, index) => ({ ...change, number: index + 1 }));
+  let filter = "";
+  let sort = { key: "", direction: 1 };
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  const body = table.createTBody();
+  const count = document.createElement("p");
+  const sortButtons = new Map();
+  const explanations = new Map();
+
+  // Runs (or re-runs) the request with the model currently in the LLM model field.
+  async function runExplain(change) {
+    explanations.set(change.number, { loading: true, open: true });
+    update();
+    try {
+      const data = await api("runs/" + runId + "/explain", { resource: change.resource, model: $("llm-model").value.trim() });
+      explanations.set(change.number, { text: data.explanation, model: data.model, open: true });
+    } catch (error) {
+      explanations.set(change.number, { error: error.message, open: true });
+    }
+    update();
+  }
+
+  function explainCells(change) {
+    const state = explanations.get(change.number);
+    const group = document.createElement("div");
+    group.className = "explain-actions";
+    const button = (label, onClick, disabled = false) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "secondary explain";
+      item.textContent = label;
+      item.disabled = disabled;
+      item.setAttribute("aria-label", label + " for change " + change.number);
+      item.addEventListener("click", onClick);
+      return item;
+    };
+    if (!state) {
+      group.append(button("Explain", () => runExplain(change)));
+    } else if (state.loading) {
+      group.append(button("Explaining...", () => {}, true));
+    } else {
+      group.append(button(state.open ? "Hide" : "Show", () => {
+        state.open = !state.open;
+        update();
+      }), button("Explain again", () => runExplain(change)));
+    }
+    return group;
+  }
+
+  function sortHeader(title, key) {
+    const cell = document.createElement("th");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sort";
+    button.addEventListener("click", () => {
+      sort = sort.key === key ? { key, direction: -sort.direction } : { key, direction: 1 };
+      update();
+    });
+    sortButtons.set(key, { cell, button, title });
+    cell.append(button);
+    return cell;
+  }
+
+  function update() {
+    for (const [key, { cell, button, title }] of sortButtons) {
+      const active = sort.key === key;
+      cell.setAttribute("aria-sort", active ? (sort.direction === 1 ? "ascending" : "descending") : "none");
+      button.textContent = title + (active ? (sort.direction === 1 ? " \u25B2" : " \u25BC") : " \u21C5");
+    }
+    const shown = rows.filter((row) => !filter || row.action === filter);
+    if (sort.key) shown.sort((a, b) => sort.direction * a[sort.key].localeCompare(b[sort.key]) || a.number - b.number);
+    count.textContent = "Showing " + shown.length + " of " + rows.length + " changes.";
+    body.replaceChildren(...shown.flatMap((change) => {
+      const row = document.createElement("tr");
+      const number = row.insertCell();
+      number.textContent = change.number;
+      row.insertCell().textContent = change.resource;
+      const badge = document.createElement("span");
+      badge.textContent = change.action;
+      badge.className = "action action-" + (actionNames.includes(change.action) ? change.action : "read");
+      row.insertCell().append(badge);
+      row.insertCell().textContent = change.details;
+      if (!explainModel) return [row];
+      row.insertCell().append(explainCells(change));
+      const state = explanations.get(change.number);
+      if (!state || state.loading || !state.open) return [row];
+      const detail = document.createElement("tr");
+      detail.className = "explanation";
+      const cell = detail.insertCell();
+      cell.colSpan = 5;
+      cell.className = state.error ? "warning" : "";
+      cell.textContent = state.error ? "Could not explain this change: " + state.error : state.text + " (LLM-generated by " + state.model + "; verify against the output.)";
+      return [row, detail];
+    }));
+  }
+
+  const select = document.createElement("select");
+  const present = actionNames.filter((name) => rows.some((row) => row.action === name));
+  for (const [value, label] of [["", "All actions"], ...present.map((name) => [name, name + " (" + rows.filter((row) => row.action === name).length + ")"])]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  }
+  select.addEventListener("change", () => {
+    filter = select.value;
+    update();
+  });
+
+  const number = document.createElement("th");
+  number.textContent = "Nr";
+  const action = sortHeader("Action", "action");
+  const details = document.createElement("th");
+  details.textContent = "Details";
+  head.append(number, sortHeader("Resource", "resource"), action, details);
+  if (explainModel) {
+    const ai = document.createElement("th");
+    ai.textContent = "LLM";
+    head.append(ai);
+  }
+  update();
+  const label = document.createElement("label");
+  label.className = "filter";
+  label.append("Filter by action ", select);
+  const toolbar = document.createElement("div");
+  toolbar.className = "table-toolbar";
+  toolbar.append(label, count);
+  const wrapper = document.createElement("div");
+  wrapper.append(toolbar, table);
+  return wrapper;
 }
 
 function renderHistory() {
@@ -207,7 +426,8 @@ function render() {
   const busy = starting || runs.some((item) => ["initializing", "planning", "applying", "awaiting_approval", "cancelling"].includes(item.status));
   $("init").disabled = !token || !storageReady || busy;
   $("plan-button").disabled = !token || !storageReady || busy;
-  $("apply").disabled = !token || !storageReady || busy;
+  $("apply").disabled = !token || !storageReady || busy || applyDisabled;
+  $("apply").title = applyDisabled ? "Apply is disabled: the server was started with -no-apply" : "";
   $("cancel").disabled = starting || !token || !run || !["initializing", "planning", "applying", "awaiting_approval"].includes(run.status);
   $("status").textContent = run ? run.status : "Idle";
   $("run-directory").textContent = run ? run.directory + " | " + run.created : "No run selected.";
@@ -237,9 +457,75 @@ function render() {
   $("approval").hidden = !awaitingApproval;
   $("approve").disabled = !awaitingApproval || starting || outputPaused;
   $("reject").disabled = !awaitingApproval || starting;
+  $("summarize").disabled = !token || !run || summarizing || starting || !["plan", "apply"].includes(run.operation) ||
+    ["initializing", "planning", "applying"].includes(run.status);
   renderHistory();
 }
 
+const collapseKey = "tf-wrapper-terraform-collapsed";
+
+function setTerraformCollapsed(collapsed, save = true) {
+  $("terraform-body").hidden = collapsed;
+  $("terraform-panel").parentElement.classList.toggle("terraform-collapsed", collapsed);
+  $("terraform-toggle").textContent = collapsed ? ">>" : "<<";
+  const label = (collapsed ? "Expand" : "Collapse") + " Terraform settings";
+  $("terraform-toggle").title = label;
+  $("terraform-toggle").setAttribute("aria-label", label);
+  $("terraform-toggle").setAttribute("aria-expanded", String(!collapsed));
+  if (!save) return;
+  try {
+    localStorage.setItem(collapseKey, collapsed ? "1" : "0");
+  } catch {
+    // The preference is optional; ignore unavailable storage.
+  }
+}
+
+$("terraform-toggle").addEventListener("click", () => setTerraformCollapsed(!$("terraform-body").hidden));
+// Hidden fields cannot show validation messages, so reveal them when a submit is blocked.
+$("plan").addEventListener("invalid", () => {
+  if ($("terraform-body").hidden) setTerraformCollapsed(false, false);
+}, true);
+try {
+  if (localStorage.getItem(collapseKey) === "1") setTerraformCollapsed(true, false);
+} catch {
+  // Start expanded when storage is unavailable.
+}
+
+// Collapses a full-width panel to its header row. Its fields stay in the DOM, so values and form submission are unaffected.
+function collapsiblePanel(name, title) {
+  const panel = $(name + "-panel");
+  const toggle = $(name + "-toggle");
+  const key = "tf-wrapper-" + name + "-collapsed";
+  function set(collapsed, save = true) {
+    panel.classList.toggle("collapsed", collapsed);
+    toggle.textContent = collapsed ? "\u25BC" : "\u25B2";
+    toggle.title = (collapsed ? "Expand " : "Collapse ") + title;
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    if (!save) return;
+    try {
+      localStorage.setItem(key, collapsed ? "1" : "0");
+    } catch {
+      // The preference is optional; ignore unavailable storage.
+    }
+  }
+  toggle.addEventListener("click", () => set(!panel.classList.contains("collapsed")));
+  // The heading is a mouse shortcut; the button stays the keyboard- and screen-reader-accessible control.
+  panel.querySelector(":scope > .row h2").addEventListener("click", () => toggle.click());
+  // Hidden fields cannot show validation messages, so reveal them when a submit is blocked.
+  panel.addEventListener("invalid", () => {
+    if (panel.classList.contains("collapsed")) set(false, false);
+  }, true);
+  try {
+    if (localStorage.getItem(key) === "1") set(true, false);
+  } catch {
+    // Start expanded when storage is unavailable.
+  }
+}
+collapsiblePanel("connect", "Connect");
+collapsiblePanel("projects", "Projects");
+
+renderModelField();
 $("history-toggle").addEventListener("click", () => {
   const panel = $("history-panel");
   panel.hidden = !panel.hidden;
@@ -292,6 +578,41 @@ $("copy-output").addEventListener("click", async () => {
     showError(error);
   }
 });
+
+// The server's model (TFWRAP_OLLAMA_MODEL or the built-in default) is shown unless the user typed their own.
+function renderModelField() {
+  const field = $("llm-model");
+  field.disabled = !explainModel;
+  let custom = "";
+  try {
+    custom = localStorage.getItem(modelKey) || "";
+  } catch {
+    // The preference is optional; use the server's model when storage is unavailable.
+  }
+  if (document.activeElement !== field) field.value = custom || explainModel || defaultModel;
+  $("llm-hint").textContent = explainModel ?
+    "Used by Explain in the plan summary" :
+    "Disabled: the server has no TFWRAP_OLLAMA_URL set.";
+}
+
+$("llm-model").addEventListener("input", () => {
+  const value = $("llm-model").value.trim();
+  try {
+    if (value && value !== explainModel) localStorage.setItem(modelKey, value);
+    else localStorage.removeItem(modelKey);
+  } catch {
+    // The preference is optional; ignore unavailable storage.
+  }
+});
+$("llm-model").addEventListener("blur", renderModelField);
+
+function setConnected(connected) {
+  const dot = $("connection-dot");
+  const label = connected ? "Connected" : "Not connected";
+  dot.classList.toggle("connected", connected);
+  dot.title = label;
+  dot.setAttribute("aria-label", label);
+}
 
 async function refresh() {
   runs = await api("runs");
@@ -347,19 +668,42 @@ $("add-env").addEventListener("click", () => {
   $("env-key-" + (entries.length - 1)).focus();
 });
 $("all-runs").addEventListener("change", render);
+for (const radio of document.querySelectorAll('input[name="source"]')) {
+  radio.addEventListener("change", () => {
+    if (!radio.checked) return;
+    project().source = radio.value;
+    saveProjects();
+    applySource();
+  });
+}
+$("profile").addEventListener("change", () => {
+  project().profile = $("profile").value;
+  saveProjects();
+  renderProfiles();
+});
+$("reload-profiles").addEventListener("click", loadProfiles);
 
 $("connect").addEventListener("submit", async (event) => {
   event.preventDefault();
   token = $("token").value;
   $("error").textContent = "";
   try {
-    await api("config");
+    const config = await api("config");
+    explainModel = config.explainModel || "";
+    applyDisabled = config.applyDisabled === "true";
+    renderModelField();
     await refresh();
+    await loadProfiles();
     $("token").value = "";
-    $("connection").textContent = "Connected. Shared runs are visible to all token holders.";
+    $("connection").textContent = "Connected. Shared runs are visible to all token holders." + (applyDisabled ? " Apply is disabled on this server (started with -no-apply)." : "");
+    setConnected(true);
   } catch (error) {
     token = "";
+    explainModel = "";
+    applyDisabled = false;
+    renderModelField();
     $("connection").textContent = "Not connected.";
+    setConnected(false);
     showError(error);
     render();
   }
@@ -377,16 +721,22 @@ $("plan").addEventListener("submit", async (event) => {
   const projectID = currentProject;
   const operation = event.submitter?.value || "plan";
   try {
-    const env = Object.create(null);
-    for (const entry of environmentRows()) {
-      const key = entry.key.trim();
-      if (!key && entry.value === "") continue;
-      if (!key) throw new Error("Enter a key for each environment variable value.");
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid environment variable name: " + key);
-      if (Object.hasOwn(env, key)) throw new Error("Duplicate environment variable: " + key);
-      env[key] = entry.value;
+    let body;
+    if (project().source === "profile") {
+      if (!project().profile) throw new Error("Select a profile first.");
+      body = { projectId: projectID, operation, profile: project().profile };
+    } else {
+      const env = Object.create(null);
+      for (const entry of environmentRows()) {
+        const key = entry.key.trim();
+        if (!key && entry.value === "") continue;
+        if (!key) throw new Error("Enter a key for each environment variable value.");
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid environment variable name: " + key);
+        if (Object.hasOwn(env, key)) throw new Error("Duplicate environment variable: " + key);
+        env[key] = entry.value;
+      }
+      body = { directory: $("directory").value, projectId: projectID, operation, env };
     }
-    const body = { directory: $("directory").value, projectId: projectID, operation, env };
     if (operation === "init") body.upgrade = $("upgrade").checked;
     else {
       const parallelism = $("parallelism-enabled").checked ? $("parallelism").valueAsNumber : 0;
@@ -431,6 +781,28 @@ for (const action of ["cancel", "approve", "reject"]) {
   });
 }
 
+$("close-summary").addEventListener("click", () => $("summary-dialog").close());
+$("summarize").addEventListener("click", async () => {
+  const run = visibleRuns().find((item) => item.id === selections.get(selectionKey()));
+  if (!run) return;
+  summarizing = true;
+  $("summarize").textContent = "Summarizing...";
+  $("error").textContent = "";
+  render();
+  try {
+    const data = await api("runs/" + run.id + "/summary", {});
+    renderSummary(data, run.id);
+    $("summary-dialog-title").textContent = runLabel(run) + " summary";
+    $("summary-dialog").showModal();
+  } catch (error) {
+    showError(error);
+  } finally {
+    summarizing = false;
+    $("summarize").textContent = "Summarize output";
+    render();
+  }
+});
+
 try {
   const saved = localStorage.getItem(storageKey);
   lastStored = saved;
@@ -443,8 +815,10 @@ try {
     new Set(projects.map((item) => item.id)).size !== projects.length) {
     throw new Error("Saved project data is invalid.");
   }
-  projects = projects.map(({ id, name, directory, env }) => ({
+  projects = projects.map(({ id, name, directory, env, source, profile }) => ({
     id, name, directory,
+    source: source === "profile" ? "profile" : "manual",
+    profile: typeof profile === "string" ? profile : "",
     env: env === undefined ? [{ key: "", value: "" }] : env.map(({ key, value }) => ({ key, value })),
   }));
   currentProject = projects[0].id;
@@ -453,7 +827,7 @@ try {
   showProject();
 } catch (error) {
   showError(new Error("Could not load projects in this browser: " + error.message));
-  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "init", "plan-button", "apply"]) $(id).disabled = true;
+  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "profile", "reload-profiles", "init", "plan-button", "apply"]) $(id).disabled = true;
 }
 
 window.addEventListener("storage", (event) => {
@@ -469,8 +843,10 @@ setInterval(async () => {
   polling = true;
   try {
     await refresh();
+    setConnected(true);
   } catch (error) {
     showError(error);
+    setConnected(false);
     $("init").disabled = true;
     $("plan-button").disabled = true;
     $("apply").disabled = true;

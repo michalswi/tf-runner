@@ -45,6 +45,9 @@
         <label for="parallelism">Parallelism</label>
         <input id="parallelism" type="number" min="1" step="1" value="100" required aria-describedby="parallelism-hint">
         <p id="parallelism-hint">Uncheck to use Terraform's default parallelism. Each new Plan or Apply uses the current value.</p>
+        <label for="llm-model">LLM model</label>
+        <input id="llm-model" type="text" value="qwen3.5:0.8b" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="llm-hint" disabled>
+        <p id="llm-hint">Disabled: the server has no TFWRAP_OLLAMA_URL set.</p>
         <form id="plan">
           <fieldset id="source-group">
             <legend>Settings source</legend>
@@ -90,7 +93,7 @@
             <div class="output-toolbar">
               <button id="copy-output" class="secondary" type="button" disabled>Copy output</button>
               <button id="cancel" class="secondary" type="button" disabled>Cancel</button>
-              <button id="summarize" class="secondary" type="button" hidden disabled>Summarize with AI</button>
+              <button id="summarize" class="secondary" type="button" disabled>Summarize output</button>
               <span id="copy-status" role="status"></span>
               <button id="expand-output" class="secondary" type="button" aria-label="Open resizable output popup" aria-haspopup="dialog" aria-controls="output-dialog" aria-expanded="false" disabled>Expand</button>
             </div>
@@ -103,7 +106,7 @@
                 <button id="reject" class="secondary" type="button" disabled>Reject</button>
               </div>
             </section>
-            <pre id="output" aria-label="Terraform output"></pre>
+            <div class="output-box"><pre id="output" aria-label="Terraform output"></pre></div>
           </div>
         </div>
       </section>

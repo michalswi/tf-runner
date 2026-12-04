@@ -13,11 +13,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
-	defaultOllamaModel = "hf.co/LiquidAI/LFM2.5-230M-GGUF:F16"
-	maxSummaryInput    = 8000
+	defaultOllamaModel = "qwen3.5:0.8b"
+	maxSummaryInput    = 6000
 	maxDetailNames     = 8
 	summaryTimeout     = 2 * time.Minute
 )
@@ -34,16 +35,13 @@ type changeRow struct {
 }
 
 type planSummary struct {
-	Model   string      `json:"model"`
 	Totals  string      `json:"totals,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Warning string      `json:"warning,omitempty"`
 	Changes []changeRow `json:"changes"`
 }
 
-const summaryPrompt = `You are given the resource changes of a Terraform plan, one per line as "action address".
-Write one or two plain sentences describing the overall impact and anything risky, such as destroyed or replaced resources.
-Mention only resources that appear in the list. Do not use lists, tables or markdown.`
+// Small models follow instructions placed in the user message far better than a system prompt,
+// and they judge risk unreliably, so the model is only asked to describe the change.
+const explainPrompt = "Explain in one or two plain sentences what this Terraform plan change does. Do not speculate.\n\n"
 
 func planAction(text string) string {
 	for prefix, action := range map[string]string{"created": "create", "destroyed": "destroy", "replaced": "replace", "updated": "update", "read": "read"} {
@@ -137,26 +135,36 @@ func parsePlan(output string) []changeRow {
 	return rows
 }
 
-func (s *server) describe(ctx context.Context, rows []changeRow, totals string) (string, error) {
-	var list strings.Builder
-	for _, row := range rows {
-		line := row.Action + " " + row.Resource + "\n"
-		if list.Len()+len(line) > maxSummaryInput {
-			list.WriteString("(more changes omitted)\n")
+// resourceBlock returns the plan text of one resource change, from its header to the next one.
+func resourceBlock(output, resource string) (string, bool) {
+	var block strings.Builder
+	inside := false
+	for _, line := range strings.Split(output, "\n") {
+		match := changeHeader.FindStringSubmatch(line)
+		if match != nil && inside || strings.HasPrefix(line, "Plan: ") {
 			break
 		}
-		list.WriteString(line)
+		if match != nil && match[1] == resource {
+			inside = true
+		}
+		if inside {
+			block.WriteString(line + "\n")
+			if block.Len() > maxSummaryInput {
+				block.WriteString("(truncated)\n")
+				break
+			}
+		}
 	}
-	if totals != "" {
-		list.WriteString(totals + "\n")
-	}
+	return block.String(), inside
+}
+
+func (s *server) explain(ctx context.Context, model, block string) (string, error) {
 	request, err := json.Marshal(map[string]any{
-		"model":   s.ollamaModel,
+		"model":   model,
 		"stream":  false,
 		"options": map[string]any{"temperature": 0, "num_ctx": 8192},
 		"messages": []map[string]string{
-			{"role": "system", "content": summaryPrompt},
-			{"role": "user", "content": list.String()},
+			{"role": "user", "content": explainPrompt + block},
 		},
 	})
 	if err != nil {
@@ -196,21 +204,11 @@ func (s *server) describe(ctx context.Context, rows []changeRow, totals string) 
 	return content, nil
 }
 
-func (s *server) summarize(ctx context.Context, output string) *planSummary {
-	rows := parsePlan(output)
-	result := &planSummary{Model: s.ollamaModel, Totals: planTotals.FindString(output), Changes: rows}
+func summarize(output string) *planSummary {
+	result := &planSummary{Totals: planTotals.FindString(output), Changes: parsePlan(output)}
 	if result.Changes == nil {
 		result.Changes = []changeRow{}
 	}
-	if len(rows) == 0 {
-		result.Summary = "No resource changes were found in this output."
-		return result
-	}
-	summary, err := s.describe(ctx, rows, result.Totals)
-	if err != nil {
-		result.Warning = err.Error()
-	}
-	result.Summary = summary
 	return result
 }
 
@@ -225,16 +223,13 @@ func ollamaEndpoint(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func (s *server) summary(w http.ResponseWriter, req *http.Request) {
-	if s.ollamaURL == "" {
-		apiError(w, 404, "plan summaries are not enabled; set TFWRAP_OLLAMA_URL")
-		return
-	}
+// runOutput returns the redacted output of a plan or apply run, or writes an error response.
+func (s *server) runOutput(w http.ResponseWriter, id string) (string, bool) {
 	s.mu.Lock()
 	var output string
 	found, supported := false, false
 	for _, item := range s.runs {
-		if item.ID == req.PathValue("id") {
+		if item.ID == id {
 			found = true
 			supported = item.Operation == "plan" || item.Operation == "apply"
 			output = snapshot(item).Output
@@ -244,9 +239,47 @@ func (s *server) summary(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case !found:
 		apiError(w, 404, "run not found")
-		return
 	case !supported:
 		apiError(w, 400, "only plan and apply output can be summarized")
+	default:
+		return output, true
+	}
+	return "", false
+}
+
+func (s *server) summary(w http.ResponseWriter, req *http.Request) {
+	if output, ok := s.runOutput(w, req.PathValue("id")); ok {
+		sendJSON(w, 200, summarize(output))
+	}
+}
+
+func (s *server) explainChange(w http.ResponseWriter, req *http.Request) {
+	if s.ollamaURL == "" {
+		apiError(w, 404, "AI explanations are not enabled; set TFWRAP_OLLAMA_URL")
+		return
+	}
+	var input struct {
+		Resource string `json:"resource"`
+		Model    string `json:"model"`
+	}
+	if !decode(w, req, &input) {
+		return
+	}
+	model := strings.TrimSpace(input.Model)
+	if model == "" {
+		model = s.ollamaModel
+	}
+	if len(model) > 200 || strings.ContainsFunc(model, unicode.IsControl) {
+		apiError(w, 400, "invalid model name")
+		return
+	}
+	output, ok := s.runOutput(w, req.PathValue("id"))
+	if !ok {
+		return
+	}
+	block, found := resourceBlock(output, input.Resource)
+	if !found {
+		apiError(w, 404, "resource change not found in this run's output")
 		return
 	}
 	// The model can take longer than the server's default write timeout.
@@ -254,5 +287,10 @@ func (s *server) summary(w http.ResponseWriter, req *http.Request) {
 		apiError(w, 500, err.Error())
 		return
 	}
-	sendJSON(w, 200, s.summarize(req.Context(), output))
+	text, err := s.explain(req.Context(), model, block)
+	if err != nil {
+		apiError(w, 502, err.Error())
+		return
+	}
+	sendJSON(w, 200, map[string]string{"model": model, "explanation": text})
 }

@@ -42,14 +42,17 @@ operation.
   reads it for each run and only lists profile names, directories, and variable
   names to the browser, never values. Profile values go through the same
   reserved-variable checks and redaction as browser-supplied ones.
-- The optional plan summary (`summary.go`, enabled by `TFWRAP_OLLAMA_URL`) is
-  requested per run via `POST /api/runs/{id}/summary`. The server parses the
-  redacted plan output into a numbered table of resources, actions, and changed
-  attributes, so the model cannot drop or invent rows. The model (Ollama,
-  `TFWRAP_OLLAMA_MODEL`) only writes a short overview sentence from the action
-  and resource list; if it fails, the table is still returned with a warning.
-  The UI shows the result in a popup with action filtering, sorting, and a
-  check of the table's counts against Terraform's `Plan:` line.
+- Summarize output (`summary.go`) is available for Plan and Apply runs via
+  `POST /api/runs/{id}/summary`. The server parses the redacted output into a
+  numbered table of resources, actions, and changed attributes, with no LLM. The
+  UI shows it in a popup with action filtering, sorting, and a check of the
+  table's counts against Terraform's `Plan:` line.
+- Optional per-row explanations are enabled by `TFWRAP_OLLAMA_URL` (model from
+  `TFWRAP_OLLAMA_MODEL` as the default). `POST /api/runs/{id}/explain` takes a resource address
+  and an optional model name (chosen in the UI, falling back to the server default),
+  extracts only that change's redacted plan text, and asks Ollama for a short
+  explanation. The endpoint returns 404 when Ollama is not configured, and the
+  UI only shows Explain buttons when `/api/config` reports an `explainModel`.
 - Server run history and credentials are held in memory; per-project browser
   environment values, including credentials, persist in local storage without
   application encryption. Run environments are released on completion.
@@ -72,10 +75,14 @@ operation.
   project overrides it. App operators and Terraform code can use that agent.
 - Treat Terraform state, credentials, and output as potentially sensitive. Redaction
   is not guaranteed; do not send output to an external service without an
-  explicit data-sharing decision and suitable safeguards. The optional AI plan
-  summary (`TFWRAP_OLLAMA_URL`, disabled by default) is the one exception: it
-  sends redacted resource names and actions to the operator-configured Ollama server
-  only when a user requests it.
+  explicit data-sharing decision and suitable safeguards. The optional per-row
+  AI explanation (`TFWRAP_OLLAMA_URL`, disabled by default) is the one exception:
+  it sends one change's redacted plan text to the operator-configured Ollama
+  server only when a user requests it.
+- The `-no-apply` command-line flag makes the server reject every apply request
+  with 403 (`startRun`) and report `applyDisabled` in `/api/config` so the UI
+  disables Apply. It must stay startup-only: do not add an API, UI, profile, or
+  environment-variable way to turn it off.
 - Keep the single-binary, embedded-UI design unless a change is requested.
   Update relevant documentation and tests when behavior changes.
 - Never send profile or environment values to the browser or to the LLM; only

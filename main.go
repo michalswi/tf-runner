@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -70,6 +71,7 @@ type server struct {
 	token        [32]byte
 	terraform    string
 	profilesPath string
+	noApply      bool
 	ollamaURL    string
 	ollamaModel  string
 	runs         []*run
@@ -141,7 +143,10 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, req *http.Request) {
 		config := map[string]string{}
 		if s.ollamaURL != "" {
-			config["summaryModel"] = s.ollamaModel
+			config["explainModel"] = s.ollamaModel
+		}
+		if s.noApply {
+			config["applyDisabled"] = "true"
 		}
 		sendJSON(w, 200, config)
 	})
@@ -157,6 +162,7 @@ func (s *server) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/runs", s.startRun)
 	mux.HandleFunc("POST /api/runs/{id}/summary", s.summary)
+	mux.HandleFunc("POST /api/runs/{id}/explain", s.explainChange)
 	mux.HandleFunc("POST /api/runs/{id}/{action}", s.action)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
@@ -270,6 +276,10 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	}
 	if input.Operation != "init" && input.Operation != "plan" && input.Operation != "apply" {
 		apiError(w, 400, "operation must be init, plan, or apply")
+		return
+	}
+	if input.Operation == "apply" && s.noApply {
+		apiError(w, 403, "apply is disabled: the server was started with -no-apply")
 		return
 	}
 	if input.Operation != "init" && input.Upgrade != nil {
@@ -541,6 +551,8 @@ func (s *server) close() {
 }
 
 func main() {
+	noApply := flag.Bool("no-apply", false, "refuse every apply request; the only way to allow apply is to restart without this flag")
+	flag.Parse()
 	binary, err := exec.LookPath("terraform")
 	if err != nil {
 		log.Fatal("terraform must be installed and available on PATH")
@@ -554,6 +566,10 @@ func main() {
 	}
 	if s.ollamaModel = os.Getenv("TFWRAP_OLLAMA_MODEL"); s.ollamaModel == "" {
 		s.ollamaModel = defaultOllamaModel
+	}
+	s.noApply = *noApply
+	if s.noApply {
+		log.Print("apply is disabled (-no-apply); Init and Plan only")
 	}
 	s.profilesPath = defaultProfilesPath()
 	defer s.close()

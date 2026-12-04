@@ -48,10 +48,18 @@ textarea, pre { font-family: ui-monospace, monospace; font-size: 13px; }
 textarea { resize: vertical; }
 button { border: 0; border-radius: 6px; padding: 11px 16px; background: #8d72ef; color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap; }
 button.secondary { background: var(--btn2); }
+input:disabled { opacity: .45; cursor: not-allowed; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .row h2 { margin: 0; }
 .execution > .row { margin-bottom: 18px; }
+/* The Terraform panel sets the row height; Execution stretches to match. The output is absolutely positioned
+   inside its box, so long output scrolls and never makes the panels taller. */
+.execution { display: flex; flex-direction: column; }
+.execution #output-home { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.execution #output-home #output-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.output-box { position: relative; flex: 1; min-height: 240px; }
+.output-box pre { position: absolute; inset: 0; height: auto; }
 select { width: auto; max-width: 50%; }
 #github-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); text-decoration: none; white-space: nowrap; }
 #github-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -65,7 +73,7 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 #output-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
 #dialog-output { display: flex; flex: 1; min-height: 0; }
 #output-dialog #output-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-#output-dialog #output { flex: 1; min-height: 120px; height: auto; }
+#output-dialog .output-box { flex: 1; min-height: 120px; }
 #source-group { border: 0; padding: 0; margin: 0 0 16px; }
 #source-group legend { font-size: 14px; margin-bottom: 8px; padding: 0; }
 #profile-settings .row select { flex: 1; max-width: none; }
@@ -83,6 +91,10 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 #summary .table-toolbar p { margin: 0; }
 #summary .filter { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
 #summary .filter select { width: auto; padding: 6px 10px; }
+#summary .explain-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#summary button.explain { padding: 3px 10px; font-size: 12px; }
+#summary tr.explanation td { padding-top: 0; color: var(--muted); }
+#summary tr.explanation td.warning { color: var(--error); }
 #summary .warning { color: var(--error); }
 #summary table { width: 100%; border-collapse: collapse; font-size: 13px; }
 #summary th, #summary td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -96,7 +108,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 #error, #storage-error { color: var(--error); white-space: pre-wrap; }
 .notice { margin-top: 24px; }
 input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-@media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } .header-actions #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
+@media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } .output-box { flex: none; height: 440px; } .header-actions #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
 .badge { display: none; } .execution .row { flex-wrap: wrap; } }
 @media (max-width: 550px) { .env-row { grid-template-columns: 1fr; } }
 @media (max-width: 850px) { .terraform-collapsed #terraform-panel > .row { flex-direction: row; } .terraform-collapsed #terraform-panel h2 { writing-mode: horizontal-tb; margin-top: 0; } }

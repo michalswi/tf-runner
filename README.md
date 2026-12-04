@@ -35,6 +35,17 @@ and hit **Connect**. Keep the token (and your terminal output) private.
 The server listens on `127.0.0.1:8080`. Change it with `TFWRAP_ADDR`, and bind
 `0.0.0.0` only behind a trusted HTTPS reverse proxy or firewall.
 
+### Read-only mode (`-no-apply`)
+
+```sh
+go run . -no-apply        # or: tf-runner -no-apply
+```
+
+With this flag the server refuses every Apply request (HTTP 403) and the UI
+shows the Apply button disabled. Init and Plan still work. There is no UI,
+API, or environment-variable override: the only way to allow Apply again is to
+restart the app without the flag.
+
 ### What **TFWRAP_TOKEN** is for
 
 It's the one password to the app's API, which can run Terraform with your
@@ -100,21 +111,27 @@ have selected.
   browser. A dot next to **Connect** is green while the server is reachable and
   red otherwise.
 - **Saved in your browser:** project names, directories, env values, the chosen
-  settings source and profile name, and the collapsed state of panels live in
+  settings source and profile name, the LLM model name, and the collapsed state of panels live in
   local storage, **unencrypted**, so anyone with your browser profile can read
   them. Profile *values* are never sent to the browser. If another tab changes
   projects, reload before continuing.
-- **AI plan summary (optional, off by default):** set `TFWRAP_OLLAMA_URL`
-  (e.g. `http://localhost:11434`) to show a **Summarize with AI** button on Plan
-  and Apply runs. It opens a popup with a numbered (**Nr**) table of every
-  resource, its action, and the changed attributes, which you can filter by
-  action and sort by resource or action. A line above the table checks its
-  counts against Terraform's own `Plan: X to add, Y to change, Z to destroy.`
-  line; read-only data sources are listed but not counted. The table is parsed
-  from the Terraform output. Only the one-sentence overview comes from the model,
-  and only the redacted resource names and actions are sent to your Ollama
-  server, and only when you click. `TFWRAP_OLLAMA_MODEL` picks the model
-  (default `hf.co/LiquidAI/LFM2.5-230M-GGUF:F16`).
+- **Summarize output** (always available on Plan and Apply runs) opens a popup
+  with a numbered (**Nr**) table of every resource, its action, and the changed
+  attributes, which you can filter by action and sort by resource or action. A
+  line above the table checks its counts against Terraform's own
+  `Plan: X to add, Y to change, Z to destroy.` line; read-only data sources are
+  listed but not counted. The table is parsed from the output by the server, so
+  no AI is involved.
+- **AI explanations (optional, off by default):** set `TFWRAP_OLLAMA_URL`
+  (e.g. `http://localhost:11434`) to add an **Explain** button to each row of
+  that table. It sends only that one change's redacted plan text to your Ollama
+  server, and only when you click, and shows a short description of the change
+  under the row. The model is not asked to judge risk, since small models do that
+  unreliably. The **LLM model** field in the Terraform panel chooses
+  the model per browser (it is grayed out while `TFWRAP_OLLAMA_URL` is unset).
+  Its default is the server's model: `TFWRAP_OLLAMA_MODEL`, otherwise
+  `qwen3.5:0.8b`. Clear the field to go back to it. Small models can be wrong, so check the
+n  real output before approving.
 - **No destroy button**, but a normal plan can still delete things — read it
   before approving.
 

@@ -748,24 +748,7 @@ if [ "$1" = apply ]; then echo apply-failed >&2; exit 6; fi
 	}
 }
 
-func TestPlanSummary(t *testing.T) {
-	var prompt string
-	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var body struct {
-			Model    string `json:"model"`
-			Messages []struct {
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || req.URL.Path != "/api/chat" || body.Model != "test-model" {
-			http.Error(w, "bad request", 400)
-			return
-		}
-		prompt = body.Messages[1].Content
-		_ = json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": " Adds a bucket and resizes a server. "}})
-	}))
-	defer ollama.Close()
-	s := fixture(t, `
+const summaryPlanScript = `
 echo '  # aws_s3_bucket.a will be created'
 echo '  + resource "aws_s3_bucket" "a" {'
 echo '      + secret = "hunter2"'
@@ -784,17 +767,13 @@ echo '  - resource "aws_sqs_queue" "d" {'
 echo '      - name = "d" -> null'
 echo '    }'
 echo 'Plan: 1 to add, 2 to change, 1 to destroy.'
-`)
+`
+
+func TestPlanSummaryWorksWithoutOllama(t *testing.T) {
+	s := fixture(t, summaryPlanScript)
 	r := startOperation(t, s, t.TempDir(), "plan", nil)
 	waitStatus(t, s, r.ID, "succeeded")
 	path := "/api/runs/" + r.ID + "/summary"
-	if w := request(t, s, "POST", path, testToken, map[string]any{}); w.Code != 404 {
-		t.Fatalf("summary without Ollama: %d", w.Code)
-	}
-	s.ollamaURL, s.ollamaModel = ollama.URL, "test-model"
-	if w := request(t, s, "GET", "/api/config", testToken, nil); !strings.Contains(w.Body.String(), "test-model") {
-		t.Fatalf("config: %s", w.Body.String())
-	}
 	w := request(t, s, "POST", path, testToken, map[string]any{})
 	if w.Code != 200 {
 		t.Fatalf("summary: %d %s", w.Code, w.Body.String())
@@ -809,11 +788,11 @@ echo 'Plan: 1 to add, 2 to change, 1 to destroy.'
 		{`module.m.aws_db_instance.c["x y"]`, "replace", "engine (forces replacement)"},
 		{"aws_sqs_queue.d", "destroy", ""},
 	}
-	if got.Totals != "Plan: 1 to add, 2 to change, 1 to destroy." || got.Summary != "Adds a bucket and resizes a server." || got.Warning != "" || !slices.Equal(got.Changes, want) {
+	if got.Totals != "Plan: 1 to add, 2 to change, 1 to destroy." || !slices.Equal(got.Changes, want) {
 		t.Fatalf("summary: %+v", got)
 	}
-	if strings.Contains(prompt, "hunter2") || !strings.Contains(prompt, "update aws_instance.b") {
-		t.Fatalf("prompt: %q", prompt)
+	if w := request(t, s, "GET", "/api/config", testToken, nil); strings.Contains(w.Body.String(), "explainModel") {
+		t.Fatalf("config advertises explanations without Ollama: %s", w.Body.String())
 	}
 	if w := request(t, s, "POST", "/api/runs/missing/summary", testToken, map[string]any{}); w.Code != 404 {
 		t.Fatalf("missing run: %d", w.Code)
@@ -826,31 +805,72 @@ echo 'Plan: 1 to add, 2 to change, 1 to destroy.'
 	if w := request(t, s, "POST", path, "", nil); w.Code != 401 {
 		t.Fatalf("unauthenticated summary: %d", w.Code)
 	}
-}
-
-func TestPlanSummaryKeepsTableWhenModelFails(t *testing.T) {
-	s := fixture(t, "for i in $(seq 40); do echo \"  # aws_thing.r$i will be updated in-place\"; done\n")
-	s.ollamaURL, s.ollamaModel = "http://127.0.0.1:1", "unused"
-	r := startOperation(t, s, t.TempDir(), "plan", nil)
-	waitStatus(t, s, r.ID, "succeeded")
-	w := request(t, s, "POST", "/api/runs/"+r.ID+"/summary", testToken, map[string]any{})
-	var got planSummary
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if w.Code != 200 || len(got.Changes) != 40 || got.Warning == "" {
-		t.Fatalf("summary: %d %+v", w.Code, got)
+	if w := request(t, s, "POST", "/api/runs/"+r.ID+"/explain", testToken, map[string]any{"resource": "aws_instance.b"}); w.Code != 404 {
+		t.Fatalf("explain without Ollama: %d", w.Code)
 	}
 }
 
-func TestPlanSummaryWithoutChangesSkipsModel(t *testing.T) {
-	s := fixture(t, "echo 'No changes. Your infrastructure matches the configuration.'\n")
+func TestExplainChange(t *testing.T) {
+	var prompt, usedModel string
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || req.URL.Path != "/api/chat" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		prompt, usedModel = body.Messages[0].Content, body.Model
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": " Replaces the database. "}})
+	}))
+	defer ollama.Close()
+	s := fixture(t, summaryPlanScript)
+	s.ollamaURL, s.ollamaModel = ollama.URL, "test-model"
+	if w := request(t, s, "GET", "/api/config", testToken, nil); !strings.Contains(w.Body.String(), "test-model") {
+		t.Fatalf("config: %s", w.Body.String())
+	}
+	r := startOperation(t, s, t.TempDir(), "plan", nil)
+	waitStatus(t, s, r.ID, "succeeded")
+	path := "/api/runs/" + r.ID + "/explain"
+	w := request(t, s, "POST", path, testToken, map[string]any{"resource": `module.m.aws_db_instance.c["x y"]`})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Replaces the database.") {
+		t.Fatalf("explain: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(prompt, "forces replacement") || strings.Contains(prompt, "aws_sqs_queue") || strings.Contains(prompt, "aws_instance.b") || strings.Contains(prompt, "Plan:") {
+		t.Fatalf("prompt should contain only the selected change: %q", prompt)
+	}
+	if usedModel != "test-model" {
+		t.Fatalf("default model: %q", usedModel)
+	}
+	w = request(t, s, "POST", path, testToken, map[string]any{"resource": "aws_instance.b", "model": " other:1b "})
+	if w.Code != 200 || usedModel != "other:1b" || !strings.Contains(w.Body.String(), `"model":"other:1b"`) {
+		t.Fatalf("selected model: %d %q %s", w.Code, usedModel, w.Body.String())
+	}
+	for _, bad := range []string{strings.Repeat("m", 201), "bad\nname"} {
+		if w := request(t, s, "POST", path, testToken, map[string]any{"resource": "aws_instance.b", "model": bad}); w.Code != 400 {
+			t.Fatalf("accepted model %q: %d", bad, w.Code)
+		}
+	}
+	// The last change must not include the totals line.
+	if w := request(t, s, "POST", path, testToken, map[string]any{"resource": "aws_sqs_queue.d"}); w.Code != 200 || strings.Contains(prompt, "Plan:") {
+		t.Fatalf("last change: %d %q", w.Code, prompt)
+	}
+	if w := request(t, s, "POST", path, testToken, map[string]any{"resource": "nope"}); w.Code != 404 {
+		t.Fatalf("unknown resource: %d", w.Code)
+	}
+}
+
+func TestExplainChangeReportsUnreachableOllama(t *testing.T) {
+	s := fixture(t, summaryPlanScript)
 	s.ollamaURL, s.ollamaModel = "http://127.0.0.1:1", "unused"
 	r := startOperation(t, s, t.TempDir(), "plan", nil)
 	waitStatus(t, s, r.ID, "succeeded")
-	w := request(t, s, "POST", "/api/runs/"+r.ID+"/summary", testToken, map[string]any{})
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "No resource changes") {
-		t.Fatalf("summary: %d %s", w.Code, w.Body.String())
+	w := request(t, s, "POST", "/api/runs/"+r.ID+"/explain", testToken, map[string]any{"resource": "aws_instance.b"})
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "could not reach Ollama") {
+		t.Fatalf("explain: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -928,4 +948,31 @@ func TestEnvironmentProfiles(t *testing.T) {
 func jsonString(value string) string {
 	data, _ := json.Marshal(value)
 	return string(data)
+}
+
+func TestNoApplyFlagBlocksApply(t *testing.T) {
+	s := fixture(t, "echo ran-$1\n")
+	s.noApply = true
+	dir := t.TempDir()
+	if w := request(t, s, "GET", "/api/config", testToken, nil); !strings.Contains(w.Body.String(), `"applyDisabled":"true"`) {
+		t.Fatalf("config: %s", w.Body.String())
+	}
+	w := request(t, s, "POST", "/api/runs", testToken, map[string]any{"directory": dir, "operation": "apply"})
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "-no-apply") {
+		t.Fatalf("apply: %d %s", w.Code, w.Body.String())
+	}
+	s.mu.Lock()
+	started := len(s.runs)
+	s.mu.Unlock()
+	if started != 0 {
+		t.Fatal("a blocked apply must not start a run")
+	}
+	for _, operation := range []string{"init", "plan"} {
+		r := startOperation(t, s, dir, operation, nil)
+		waitStatus(t, s, r.ID, "succeeded")
+	}
+	s.noApply = false
+	if w := request(t, s, "GET", "/api/config", testToken, nil); strings.Contains(w.Body.String(), "applyDisabled") {
+		t.Fatalf("config without flag: %s", w.Body.String())
+	}
 }

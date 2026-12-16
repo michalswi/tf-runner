@@ -1,7 +1,7 @@
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod ./
-COPY main.go ./
+COPY main.go profiles.go summary.go vars.go ./
 COPY web ./web
 RUN CGO_ENABLED=0 go build -trimpath -o /tf-wrapper .
 

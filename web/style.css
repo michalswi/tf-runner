@@ -60,6 +60,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .execution #output-home #output-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .output-box { position: relative; flex: 1; min-height: 240px; }
 .output-box pre { position: absolute; inset: 0; height: auto; }
+.ansi-bold { font-weight: 700; }
+.ansi-0 { color: var(--muted); }
+.ansi-1 { color: var(--error); }
+.ansi-2 { color: light-dark(#13733a, #65e29a); }
+.ansi-3 { color: light-dark(#865600, #ffd166); }
+.ansi-4 { color: light-dark(#2359b8, #82b4ff); }
+.ansi-5 { color: light-dark(#923099, #e49aff); }
+.ansi-6 { color: light-dark(#006f80, #63dcea); }
+.ansi-7 { color: var(--fg); }
 select { width: auto; max-width: 50%; }
 #github-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); text-decoration: none; white-space: nowrap; }
 #github-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

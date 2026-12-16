@@ -24,7 +24,9 @@ operation.
 ## Architecture
 
 - A Go server embeds a browser UI and exposes a JSON API. Terraform runs as a
-  separate process; the UI polls the API for run status and output.
+  separate process; the UI polls the API for run status and output. The UI
+  renders optional redacted `ansiOutput` as styled text nodes. Keep `output`,
+  approval detection, summaries, explanations, and clipboard text free of ANSI styles.
 - Browser-local project tabs organize directories, environment drafts, and run
   histories. Tabs are not an access boundary: all shared runs remain accessible.
 - Project history lists timestamped Init, Plan, and Apply events started by the

@@ -10,6 +10,7 @@ let starting = false;
 let storageReady = false;
 let lastStored = null;
 let renderedOutputRun = "";
+let renderedOutput = "";
 let selectingOutput = false;
 let outputPaused = false;
 let historyRendered = "";
@@ -385,6 +386,39 @@ function renderHistory() {
   $("history-list").replaceChildren(...entries);
 }
 
+function renderOutput(output, text) {
+  const fragment = document.createDocumentFragment();
+  let color = "";
+  let bold = false;
+  let offset = 0;
+  function append(value) {
+    if (!value) return;
+    if (!color && !bold) {
+      fragment.append(value);
+      return;
+    }
+    const span = document.createElement("span");
+    if (color) span.classList.add(color);
+    if (bold) span.classList.add("ansi-bold");
+    span.textContent = value;
+    fragment.append(span);
+  }
+  for (const match of text.matchAll(/\x1b\[([0-9;]*)m/g)) {
+    append(text.slice(offset, match.index));
+    offset = match.index + match[0].length;
+    for (const code of match[1].split(";").map(Number)) {
+      if (code === 0 || code === 22) bold = false;
+      if (code === 0 || code === 39) color = "";
+      if (code === 1) bold = true;
+      if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+        color = "ansi-" + (code % 10);
+      }
+    }
+  }
+  append(text.slice(offset));
+  output.replaceChildren(fragment);
+}
+
 function render() {
   const tabs = projects.map((item) => {
     const button = document.createElement("button");
@@ -433,14 +467,15 @@ function render() {
   $("run-directory").textContent = run ? run.directory + " | " + run.created : "No run selected.";
   const output = $("output");
   const outputRun = run?.id || "";
-  const text = run ? run.output + (run.error ? "\nError: " + run.error : "") : "";
+  const text = run ? (run.ansiOutput || run.output) + (run.error ? "\x1b[0m\nError: " + run.error : "") : "";
   if (outputRun !== renderedOutputRun) $("copy-status").textContent = "";
-  if (output.textContent !== text) {
+  if (renderedOutput !== text) {
     if (outputRun === renderedOutputRun && (selectingOutput || outputHasSelection())) {
       outputPaused = true;
     } else {
       const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-      output.textContent = text;
+      renderOutput(output, text);
+      renderedOutput = text;
       if (atBottom) output.scrollTop = output.scrollHeight;
       outputPaused = false;
       $("copy-status").textContent = "";

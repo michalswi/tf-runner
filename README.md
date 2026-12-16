@@ -35,6 +35,9 @@ and hit **Connect**. Keep the token (and your terminal output) private.
 The server listens on `127.0.0.1:8080`. Change it with `TFWRAP_ADDR`, and bind
 `0.0.0.0` only behind a trusted HTTPS reverse proxy or firewall.
 
+Use `tf-runner --help` to see the version and available flags, or
+`tf-runner --version` to print just the version. Neither starts the server.
+
 ### Read-only mode (`-no-apply`)
 
 ```sh
@@ -98,8 +101,9 @@ have selected.
 
 ## \# handy bits
 
-- **Live output** refreshes every 750 ms and pauses while you select text. Use
-  **Copy output**, or **Expand** for a resizable dialog (**Esc** closes it; the
+- **Live output** shows Terraform colors, refreshes every 750 ms, and pauses
+  while you select text. Use **Copy output** for plain text, or **Expand**
+  for a resizable dialog (**Esc** closes it; the
   run keeps going).
 - **History** lists each project's runs, labelled `Init #1`, `Plan #1`,
   `Apply #1`, `Plan #2`… Failed and cancelled runs count too. Only runs started

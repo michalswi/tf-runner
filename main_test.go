@@ -281,9 +281,9 @@ test "$TF_VAR_message" = 'literal $(not-a-command)'
 test "$SSH_AUTH_SOCK" = /test/agent.sock
 case "$1" in
   init) exit 9 ;;
-  plan) test "$#" = 4; test "$2" = -input=false; test "$3" = -no-color; test "$4" = -parallelism=100; echo "$PRIVATE_CREDENTIAL"; echo preview ;;
+  plan) test "$#" = 3; test "$2" = -input=false; test "$3" = -parallelism=100; echo "$PRIVATE_CREDENTIAL"; echo preview ;;
   apply)
-    test "$#" = 4; test "$2" = -input=true; test "$3" = -no-color; test "$4" = -parallelism=100
+    test "$#" = 3; test "$2" = -input=true; test "$3" = -parallelism=100
     test "$PRIVATE_CREDENTIAL" = apply-secret-value
     echo "$PRIVATE_CREDENTIAL"
     echo fresh-plan
@@ -370,7 +370,7 @@ func TestPlanApplyParallelism(t *testing.T) {
 				t.Fatal(err)
 			}
 			r = waitStatus(t, s, r.ID, "succeeded")
-			if !strings.Contains(r.Output, "arguments: plan -input=false -no-color"+tc.suffix+"\n") {
+			if !strings.Contains(r.Output, "arguments: plan -input=false"+tc.suffix+"\n") {
 				t.Fatalf("unexpected plan arguments: %s", r.Output)
 			}
 			body["operation"] = "apply"
@@ -382,7 +382,7 @@ func TestPlanApplyParallelism(t *testing.T) {
 				t.Fatal(err)
 			}
 			r = waitStatus(t, s, r.ID, "succeeded")
-			if !strings.Contains(r.Output, "arguments: apply -input=true -no-color"+tc.suffix+"\n") {
+			if !strings.Contains(r.Output, "arguments: apply -input=true"+tc.suffix+"\n") {
 				t.Fatalf("unexpected apply arguments: %s", r.Output)
 			}
 		})
@@ -430,11 +430,24 @@ fi
 	}
 }
 
+func TestColoredOutput(t *testing.T) {
+	r := &run{Output: "\x1b[1;32m+ example\x1b[0m secret", secrets: []string{"secret"}}
+	got := snapshot(r)
+	if got.Output != "+ example [redacted]" || got.ANSIOutput != "\x1b[1;32m+ example\x1b[0m [redacted]" {
+		t.Fatalf("unexpected output: %q, %q", got.Output, got.ANSIOutput)
+	}
+	r.Output = "sec\x1b[32mret\x1b[0m"
+	got = snapshot(r)
+	if got.Output != "[redacted]" || got.ANSIOutput != "" {
+		t.Fatal("style change bypassed redaction")
+	}
+}
+
 func TestApplyPromptChunks(t *testing.T) {
 	s := fixture(t, "exit 0\n")
 	r := &run{Status: "applying", approval: &applyApproval{}, Events: []runEvent{{Status: "applying"}}}
 	writer := outputWriter{s, r}
-	for _, chunk := range []string{"Enter a value: ", "\nOnly 'yes' will be ", "accepted to approve.\n\n  Enter a val"} {
+	for _, chunk := range []string{"Enter a value: ", "\nOnly 'yes' will be ", "accepted to approve.\n\n  \x1b[", "1mEnter a val"} {
 		if _, err := writer.Write([]byte(chunk)); err != nil {
 			t.Fatal(err)
 		}
@@ -442,7 +455,7 @@ func TestApplyPromptChunks(t *testing.T) {
 			t.Fatal("incomplete or unrelated prompt enabled approval")
 		}
 	}
-	if _, err := writer.Write([]byte("ue: ")); err != nil {
+	if _, err := writer.Write([]byte("ue:\x1b[0m ")); err != nil {
 		t.Fatal(err)
 	}
 	if r.Status != "awaiting_approval" {
@@ -470,7 +483,7 @@ func TestTerraformInteractiveApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			var r run
-			for _, operation := range []string{"init", "apply"} {
+			for _, operation := range []string{"init", "plan", "apply"} {
 				w := request(t, s, "POST", "/api/runs", testToken, map[string]any{"directory": dir, "operation": operation})
 				if w.Code != http.StatusAccepted {
 					t.Fatalf("%s: %d %s", operation, w.Code, w.Body.String())
@@ -479,10 +492,13 @@ func TestTerraformInteractiveApproval(t *testing.T) {
 					t.Fatal(err)
 				}
 				status := "awaiting_approval"
-				if operation == "init" {
+				if operation != "apply" {
 					status = "succeeded"
 				}
-				waitStatus(t, s, r.ID, status)
+				got := waitStatus(t, s, r.ID, status)
+				if !strings.Contains(got.ANSIOutput, "\x1b[") || strings.Contains(got.Output, "\x1b[") {
+					t.Fatalf("%s: expected colored and plain output", operation)
+				}
 			}
 			r = waitStatus(t, s, r.ID, "awaiting_approval")
 			if !strings.Contains(r.Output, "Plan: 1 to add") || strings.Contains(r.Output, "Creation complete") {

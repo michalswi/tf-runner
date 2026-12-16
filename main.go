@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,6 +45,7 @@ type run struct {
 	Directory   string     `json:"directory"`
 	Status      string     `json:"status"`
 	Output      string     `json:"output"`
+	ANSIOutput  string     `json:"ansiOutput,omitempty"`
 	Created     string     `json:"created"`
 	Error       string     `json:"error,omitempty"`
 	Events      []runEvent `json:"events"`
@@ -399,11 +401,26 @@ func (s *server) action(w http.ResponseWriter, req *http.Request) {
 func snapshot(r *run) *run {
 	result := *r
 	result.Events = append([]runEvent(nil), r.Events...)
-	for _, secret := range r.secrets {
-		result.Output = strings.ReplaceAll(result.Output, secret, "[redacted]")
-		result.Error = strings.ReplaceAll(result.Error, secret, "[redacted]")
+	if len(r.Events) == 0 || r.Events[len(r.Events)-1].Finished == "" {
+		result.prepareOutput()
 	}
 	return &result
+}
+
+var ansiStyle = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func (r *run) prepareOutput() {
+	colored := r.Output
+	r.Output = ansiStyle.ReplaceAllString(colored, "")
+	for _, secret := range r.secrets {
+		r.Output = strings.ReplaceAll(r.Output, secret, "[redacted]")
+		colored = strings.ReplaceAll(colored, secret, "[redacted]")
+		r.Error = strings.ReplaceAll(r.Error, secret, "[redacted]")
+	}
+	// A style change can split a secret. Only expose equivalent redacted text.
+	if colored != r.Output && ansiStyle.ReplaceAllString(colored, "") == r.Output {
+		r.ANSIOutput = colored
+	}
 }
 
 func (s *server) cleanup(r *run) {
@@ -429,8 +446,9 @@ func (o outputWriter) Write(data []byte) (int, error) {
 			approval.prompt = approval.prompt[len(approval.prompt)-4096:]
 		}
 		// Terraform can split its approval prompt across output writes.
-		if strings.Contains(approval.prompt, "Only 'yes' will be accepted to approve.") &&
-			strings.HasSuffix(strings.TrimSpace(approval.prompt), "Enter a value:") {
+		prompt := ansiStyle.ReplaceAllString(approval.prompt, "")
+		if strings.Contains(prompt, "Only 'yes' will be accepted to approve.") &&
+			strings.HasSuffix(strings.TrimSpace(prompt), "Enter a value:") {
 			o.r.Status = "awaiting_approval"
 			o.r.Events[len(o.r.Events)-1].Status = "awaiting_approval"
 		}
@@ -493,7 +511,7 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 		var err error
 		switch operation {
 		case "plan", "apply":
-			args := []string{operation, "-input=false", "-no-color"}
+			args := []string{operation, "-input=false"}
 			if operation == "apply" {
 				args[1] = "-input=true"
 			}
@@ -502,7 +520,7 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 			}
 			err = s.command(ctx, r, args...)
 		case "init":
-			args := []string{"init", "-input=false", "-no-color"}
+			args := []string{"init", "-input=false"}
 			if upgrade {
 				args = append(args, "-upgrade")
 			}
@@ -527,10 +545,7 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 		event := &r.Events[eventIndex]
 		event.Status = r.Status
 		event.Finished = time.Now().UTC().Format(time.RFC3339Nano)
-		for _, secret := range r.secrets {
-			r.Output = strings.ReplaceAll(r.Output, secret, "[redacted]")
-			r.Error = strings.ReplaceAll(r.Error, secret, "[redacted]")
-		}
+		r.prepareOutput()
 		s.cleanup(r)
 	}()
 }
@@ -552,7 +567,16 @@ func (s *server) close() {
 
 func main() {
 	noApply := flag.Bool("no-apply", false, "refuse every apply request; the only way to allow apply is to restart without this flag")
+	showVersion := flag.Bool("version", false, "print the tf-runner version and exit")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "tf-runner %s\nUsage: tf-runner [options]\n", Version)
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(Version)
+		return
+	}
 	binary, err := exec.LookPath("terraform")
 	if err != nil {
 		log.Fatal("terraform must be installed and available on PATH")

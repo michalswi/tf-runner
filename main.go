@@ -43,6 +43,7 @@ type run struct {
 	Number      int        `json:"number"`
 	ProjectID   string     `json:"projectId,omitempty"`
 	Operation   string     `json:"operation"`
+	Targeted    bool       `json:"targeted,omitempty"`
 	Directory   string     `json:"directory"`
 	Status      string     `json:"status"`
 	Output      string     `json:"output"`
@@ -249,6 +250,29 @@ func environment(values map[string]string) ([]string, []string, error) {
 	return env, secrets, nil
 }
 
+type planTarget struct {
+	RunID    string `json:"runId"`
+	Resource string `json:"resource"`
+}
+
+// Check the exact displayed address, including any module and instance keys.
+func (s *server) validTarget(target planTarget, projectID, dir string) bool {
+	if target.Resource == "" || strings.Contains(target.Resource, "[redacted]") || strings.ContainsAny(target.Resource, "\x00\r\n") {
+		return false
+	}
+	for _, r := range s.runs {
+		if r.ID == target.RunID && r.Operation == "plan" && r.ProjectID == projectID && r.Directory == dir {
+			for _, change := range parsePlan(r.Output) {
+				if change.Resource == target.Resource {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
 func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	var input struct {
 		Directory   string            `json:"directory"`
@@ -256,6 +280,7 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		Operation   string            `json:"operation"`
 		Upgrade     *bool             `json:"upgrade"`
 		Parallelism *int              `json:"parallelism"`
+		Target      *planTarget       `json:"target"`
 		Env         map[string]string `json:"env"`
 		Profile     string            `json:"profile"`
 		Confirm     bool              `json:"confirm"`
@@ -307,6 +332,10 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+	if input.Target != nil && input.Operation != "plan" {
+		apiError(w, 400, "target is only valid for plan")
+		return
+	}
 	if input.Operation != "init" && input.Upgrade != nil {
 		apiError(w, 400, "upgrade is only valid for init")
 		return
@@ -335,6 +364,10 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		apiError(w, 409, "another operation is running or the server is stopping")
 		return
 	}
+	if input.Target != nil && !s.validTarget(*input.Target, input.ProjectID, dir) {
+		apiError(w, 400, "target must be an unredacted resource from a plan for this project and directory; run a new plan")
+		return
+	}
 	status := "initializing"
 	if input.Operation == "plan" {
 		status = "planning"
@@ -358,7 +391,7 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	}
 	s.runs = append(s.runs, r)
 	upgrade := input.Upgrade == nil || *input.Upgrade
-	s.launch(r, input.Operation, upgrade)
+	s.launch(r, input.Operation, upgrade, input.Target)
 	sendJSON(w, 202, snapshot(r))
 }
 
@@ -523,7 +556,8 @@ func (s *server) command(ctx context.Context, r *run, args ...string) error {
 	return err
 }
 
-func (s *server) launch(r *run, operation string, upgrade bool) {
+func (s *server) launch(r *run, operation string, upgrade bool, target *planTarget) {
+	r.Targeted = target != nil
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	r.cancel = cancel
 	s.active = r
@@ -547,6 +581,8 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 			args := []string{operation, "-input=false"}
 			if operation == "apply" {
 				args[1] = "-input=true"
+			} else if target != nil {
+				args = append(args, "-target="+target.Resource)
 			}
 			if r.parallelism > 0 {
 				args = append(args, fmt.Sprintf("-parallelism=%d", r.parallelism))

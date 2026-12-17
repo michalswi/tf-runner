@@ -49,6 +49,10 @@ operation.
   reads it for each run and only lists profile names, directories, Clear availability, and variable
   names to the browser, never values. Profile values go through the same
   reserved-variable checks and redaction as browser-supplied ones.
+- Only Plan summaries for the current project allow targeting one resource.
+  `POST /api/runs` accepts `target: {runId, resource}` for Plan only. Validate
+  the exact unredacted address against that project's Plan and directory.
+  Never carry a target into a subsequent run, especially Apply.
 - Clear requires a JSON profile with `clear: true` and explicit confirmation.
   It runs `./clear.sh` in the profile directory using the same single operation
   slot, output handling and cancellation as Terraform.

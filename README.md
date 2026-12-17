@@ -107,8 +107,9 @@ have selected.
 
 - **Live output** shows Terraform colors, refreshes every 750 ms, and pauses
   while you select text. Use **Copy output** for plain text, or **Expand**
-  for a resizable dialog (**Esc** closes it; the
-  run keeps going).
+  for a resizable dialog. Use the dropdown in the dialog to switch between
+  runs, including targeted plans. **Esc** closes the dialog without stopping
+  a run or changing your selection.
 - **History** lists each project's runs, labelled `Init #1`, `Plan #1`,
   `Apply #1`, `Plan #2`… Failed and cancelled runs count too. Only runs started
   from the app are tracked, and counters reset on restart.
@@ -131,6 +132,14 @@ have selected.
   `Plan: X to add, Y to change, Z to destroy.` line; read-only data sources are
   listed but not counted. The table is parsed from the output by the server, so
   no AI is involved.
+- **Targeted plan:** in a Plan summary for the current project, tick one
+  resource beside its row number. Untick it to clear the selection, or tick
+  another row to switch targets. Click **Targeted plan** to start a
+  new `terraform plan -target=ADDRESS` with current settings in the same
+  directory. Terraform may include dependencies and omit unrelated changes.
+  Redacted addresses cannot be selected. The target is not saved or reused:
+  **Plan** and **Apply** still run without `-target`. Use a full Plan before
+  Apply to review all proposed changes.
 - **AI explanations (optional, off by default):** set `TFWRAP_OLLAMA_URL`
   (e.g. `http://localhost:11434`) to add an **Explain** button to each row of
   that table. It sends only that one change's redacted plan text to your Ollama

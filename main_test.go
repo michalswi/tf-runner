@@ -369,6 +369,60 @@ esac
 	}
 }
 
+func TestSinglePlanTarget(t *testing.T) {
+	const address = `module.app["test space"].terraform_data.item[0]`
+	s := fixture(t, `if [ "$#" = 3 ]; then
+  echo '  # module.app["test space"].terraform_data.item[0] will be created'
+  echo '  # terraform_data.other will be created'
+  echo '  # terraform_data.hidden["[redacted]"] will be created'
+else
+  test "$#" = 4
+  test "$1" = plan
+  test "$3" = '-target=module.app["test space"].terraform_data.item[0]'
+  test "$4" = -parallelism=25
+  echo targeted
+fi
+`)
+	dir := t.TempDir()
+	plan := startOperation(t, s, dir, "plan", nil)
+	waitStatus(t, s, plan.ID, "succeeded")
+	target := planTarget{RunID: plan.ID, Resource: address}
+	body := map[string]any{"directory": dir, "operation": "plan", "target": &target, "parallelism": 25}
+	reject := func() {
+		t.Helper()
+		if w := request(t, s, "POST", "/api/runs", testToken, body); w.Code != 400 {
+			t.Fatalf("unexpected target acceptance: %d %s", w.Code, w.Body.String())
+		}
+	}
+	for _, operation := range []string{"apply", "init", "clear"} {
+		rejectBody := map[string]any{"directory": dir, "operation": operation, "target": target}
+		if w := request(t, s, "POST", "/api/runs", testToken, rejectBody); w.Code < 400 || w.Code >= 500 {
+			t.Fatalf("target accepted for %s: %d", operation, w.Code)
+		}
+	}
+	for _, invalid := range []string{"", "terraform_data.unknown", `terraform_data.hidden["[redacted]"]`} {
+		target.Resource = invalid
+		reject()
+	}
+	target.Resource = address
+	body["directory"] = t.TempDir()
+	reject()
+	body["directory"] = dir
+	body["projectId"] = "other"
+	reject()
+	delete(body, "projectId")
+	w := request(t, s, "POST", "/api/runs", testToken, body)
+	var r run
+	if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &r) != nil || !r.Targeted {
+		t.Fatalf("targeted plan: %d %s", w.Code, w.Body.String())
+	}
+	waitStatus(t, s, r.ID, "succeeded")
+	full := startOperation(t, s, dir, "plan", nil)
+	if got := waitStatus(t, s, full.ID, "succeeded"); got.Targeted || strings.Contains(got.Output, "-target=") {
+		t.Fatal("target leaked into the next plan")
+	}
+}
+
 func TestPlanApplyParallelism(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

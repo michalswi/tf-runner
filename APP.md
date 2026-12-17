@@ -29,7 +29,7 @@ operation.
   approval detection, summaries, explanations, and clipboard text free of ANSI styles.
 - Browser-local project tabs organize directories, environment drafts, and run
   histories. Tabs are not an access boundary: all shared runs remain accessible.
-- Project history lists timestamped Init, Plan, and Apply events started by the
+- Project history lists timestamped Init, Plan, Apply, and Clear events started by the
   app. It does not track external Terraform commands and is lost on restart.
 - Display numbers count each operation separately per project (Init #1, Plan #1,
   Apply #1). They survive history eviction but reset on server restart. Internal
@@ -41,9 +41,12 @@ operation.
   occupies the single operation slot.
 - Projects can alternatively use a named profile (directory plus env vars) from
   `~/.tf-runner/env.json` (`profiles.go`), chosen per project tab. The server
-  reads it for each run and only lists profile names, directories, and variable
+  reads it for each run and only lists profile names, directories, Clear availability, and variable
   names to the browser, never values. Profile values go through the same
   reserved-variable checks and redaction as browser-supplied ones.
+- Clear requires a JSON profile with `clear: true` and explicit confirmation.
+  It runs `./clear.sh` in the profile directory using the same single operation
+  slot, output handling and cancellation as Terraform.
 - Summarize output (`summary.go`) is available for Plan and Apply runs via
   `POST /api/runs/{id}/summary`. The server parses the redacted output into a
   numbered table of resources, actions, and changed attributes, with no LLM. The
@@ -60,7 +63,9 @@ operation.
   application encryption. Run environments are released on completion.
   The app does not save plan files.
 - The application has no user accounts or per-user isolation. Its shared
-  authentication model gives each token holder access to all runs.
+  authentication model gives each token holder access to all runs. The browser
+  stores only a per-server session credential in `sessionStorage` for reloads,
+  not the access token. Restarting the server invalidates the session.
 
 ## Constraints for changes
 
@@ -81,9 +86,9 @@ operation.
   AI explanation (`TFWRAP_OLLAMA_URL`, disabled by default) is the one exception:
   it sends one change's redacted plan text to the operator-configured Ollama
   server only when a user requests it.
-- The `-no-apply` command-line flag makes the server reject every apply request
+- The `-no-apply` command-line flag makes the server reject every Apply and Clear request
   with 403 (`startRun`) and report `applyDisabled` in `/api/config` so the UI
-  disables Apply. It must stay startup-only: do not add an API, UI, profile, or
+  disables both. It must stay startup-only: do not add an API, UI, profile, or
   environment-variable way to turn it off.
 - Keep the single-binary, embedded-UI design unless a change is requested.
   Update relevant documentation and tests when behavior changes.

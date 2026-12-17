@@ -18,12 +18,14 @@ const maxProfilesFile = 1 << 20
 type profile struct {
 	Directory string            `json:"directory"`
 	Env       map[string]string `json:"env"`
+	Clear     bool              `json:"clear"`
 }
 
 type profileInfo struct {
 	Name      string   `json:"name"`
 	Directory string   `json:"directory"`
 	EnvKeys   []string `json:"envKeys"`
+	Clear     bool     `json:"clear"`
 }
 
 func defaultProfilesPath() string {
@@ -84,7 +86,7 @@ func (s *server) listProfiles(w http.ResponseWriter, req *http.Request) {
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		result.Profiles = append(result.Profiles, profileInfo{Name: name, Directory: item.Directory, EnvKeys: keys})
+		result.Profiles = append(result.Profiles, profileInfo{Name: name, Directory: item.Directory, EnvKeys: keys, Clear: item.Clear})
 	}
 	sort.Slice(result.Profiles, func(i, j int) bool { return result.Profiles[i].Name < result.Profiles[j].Name })
 	sendJSON(w, 200, result)

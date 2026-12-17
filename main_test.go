@@ -90,6 +90,31 @@ func waitStatus(t *testing.T, s *server, id, status string) run {
 	return run{}
 }
 
+func TestSessionEndsOnRestart(t *testing.T) {
+	s := fixture(t, "exit 0\n")
+	if w := request(t, s, "POST", "/api/session", "incorrect", nil); w.Code != 401 {
+		t.Fatalf("invalid token: %d", w.Code)
+	}
+	w := request(t, s, "POST", "/api/session", testToken, nil)
+	var result struct{ Session string }
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || result.Session == "" || result.Session == testToken {
+		t.Fatal("expected a separate session credential")
+	}
+	if w := request(t, s, "GET", "/api/config", result.Session, nil); w.Code != 200 {
+		t.Fatalf("restore session: %d", w.Code)
+	}
+	restarted := fixture(t, "exit 0\n")
+	if w := request(t, restarted, "GET", "/api/runs", result.Session, nil); w.Code != 401 {
+		t.Fatalf("old session after restart: %d", w.Code)
+	}
+	if w := request(t, restarted, "POST", "/api/session", testToken, nil); w.Code != 200 {
+		t.Fatalf("reconnect after restart: %d", w.Code)
+	}
+}
+
 func TestAuthenticationAndProjectDirectories(t *testing.T) {
 	s := fixture(t, "exit 0\n")
 	for _, token := range []string{"", "incorrect"} {
@@ -912,6 +937,58 @@ Changes to Outputs:
 	want := []changeRow{{"aws_iam_policy.p", "update", "policy, tags"}}
 	if !slices.Equal(rows, want) {
 		t.Fatalf("rows: %+v", rows)
+	}
+}
+
+func TestClearProfile(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	dir := t.TempDir()
+	s.profilesPath = filepath.Join(t.TempDir(), "env.json")
+	writeProfile := func(setting string) {
+		t.Helper()
+		data := `{"test":{"directory":` + jsonString(dir) + `,"env":{"TEST_VALUE":"private-value"}` + setting + `}}`
+		if err := os.WriteFile(s.profilesPath, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := map[string]any{"profile": "test", "operation": "clear", "confirm": true}
+	check := func(input map[string]any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := request(t, s, "POST", "/api/runs", testToken, input)
+		if w.Code != want {
+			t.Fatalf("expected %d, got %d: %s", want, w.Code, w.Body.String())
+		}
+		return w
+	}
+	check(map[string]any{"directory": dir, "operation": "clear", "confirm": true}, 403)
+	writeProfile("")
+	check(body, 403)
+	writeProfile(`,"clear":true`)
+	if w := request(t, s, "GET", "/api/profiles", testToken, nil); !strings.Contains(w.Body.String(), `"clear":true`) {
+		t.Fatalf("clear unavailable: %s", w.Body.String())
+	}
+	writeProfile(`,"clear":false`)
+	check(body, 403)
+	writeProfile(`,"clear":true`)
+	check(map[string]any{"profile": "test", "operation": "clear"}, 400)
+	s.noApply = true
+	check(body, 403)
+	s.noApply = false
+	script := `#!/bin/sh
+set -eu
+test -f ./clear.sh
+echo "cleared $TEST_VALUE"
+`
+	if err := os.WriteFile(filepath.Join(dir, "clear.sh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var r run
+	if err := json.Unmarshal(check(body, 202).Body.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	r = waitStatus(t, s, r.ID, "succeeded")
+	if r.Operation != "clear" || !strings.Contains(r.Output, "cleared [redacted]") || strings.Contains(r.Output, "private-value") {
+		t.Fatalf("unexpected clear run: %+v", r)
 	}
 }
 

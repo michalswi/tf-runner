@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const storageKey = "tf-wrapper-projects";
+const sessionKey = "tf-wrapper-session";
 let token = "";
 let projects = [];
 let currentProject = "";
@@ -147,6 +148,7 @@ async function loadProfiles() {
     profileData = { profiles: [], error: error.message };
   }
   renderProfiles();
+  render();
 }
 
 function showProject() {
@@ -173,13 +175,22 @@ function outputHasSelection() {
     (output.contains(selection.anchorNode) || output.contains(selection.focusNode));
 }
 
-async function api(path, body) {
+async function api(path, body, credential = token) {
   const response = await fetch("/api/" + path, {
     method: body === undefined ? "GET" : "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const data = await response.json();
+  if (response.status === 401 && credential && credential === token) {
+    disconnect();
+    try {
+      sessionStorage.removeItem(sessionKey);
+    } catch (error) {
+      throw new Error("Session expired. Could not clear browser session: " + error.message);
+    }
+    throw new Error("Session expired. Enter your access token to reconnect.");
+  }
   if (!response.ok) throw new Error(data.error || "Request failed: " + response.status);
   return data;
 }
@@ -456,12 +467,18 @@ function render() {
   $("runs").replaceChildren(...options);
   $("runs").value = selected;
   const run = visible.find((item) => item.id === selected);
-  const busy = starting || runs.some((item) => ["initializing", "planning", "applying", "awaiting_approval", "cancelling"].includes(item.status));
+  const active = ["initializing", "planning", "applying", "clearing", "awaiting_approval"];
+  const busy = starting || runs.some((item) => active.includes(item.status) || item.status === "cancelling");
   $("init").disabled = !token || !storageReady || busy;
   $("plan-button").disabled = !token || !storageReady || busy;
   $("apply").disabled = !token || !storageReady || busy || applyDisabled;
   $("apply").title = applyDisabled ? "Apply is disabled: the server was started with -no-apply" : "";
-  $("cancel").disabled = starting || !token || !run || !["initializing", "planning", "applying", "awaiting_approval"].includes(run.status);
+  const canClear = project().source === "profile" && profileData.profiles.some((entry) =>
+    entry.name === project().profile && entry.clear === true);
+  $("clear").disabled = $("apply").disabled || !canClear;
+  $("clear").title = applyDisabled ? "Clear is disabled by -no-apply" :
+    canClear ? "Run ./clear.sh in the profile directory" : "Select a JSON profile with clear enabled";
+  $("cancel").disabled = starting || !token || !run || !active.includes(run.status);
   $("status").textContent = run ? run.status : "Idle";
   $("run-directory").textContent = run ? run.directory + " | " + run.created : "No run selected.";
   const output = $("output");
@@ -708,39 +725,69 @@ for (const radio of document.querySelectorAll('input[name="source"]')) {
     project().source = radio.value;
     saveProjects();
     applySource();
+    render();
   });
 }
 $("profile").addEventListener("change", () => {
   project().profile = $("profile").value;
   saveProjects();
   renderProfiles();
+  render();
 });
 $("reload-profiles").addEventListener("click", loadProfiles);
 
-$("connect").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  token = $("token").value;
+function disconnect() {
+  token = "";
+  runs = [];
+  selections.clear();
+  profileData = { profiles: [], error: "" };
+  explainModel = "";
+  applyDisabled = false;
+  renderModelField();
+  renderProfiles();
+  $("connection").textContent = "Not connected.";
+  setConnected(false);
+  render();
+}
+
+async function connect(savedSession) {
+  const button = $("connect").querySelector("button");
+  if (button.disabled) return;
+  button.disabled = true;
   $("error").textContent = "";
   try {
+    if (savedSession) {
+      token = savedSession;
+    } else {
+      const result = await api("session", {}, $("token").value);
+      token = result.session;
+      $("token").value = "";
+      try {
+        sessionStorage.setItem(sessionKey, token);
+      } catch (error) {
+        showError(new Error("Cannot save the session for reloads: " + error.message));
+      }
+    }
     const config = await api("config");
     explainModel = config.explainModel || "";
     applyDisabled = config.applyDisabled === "true";
     renderModelField();
     await refresh();
     await loadProfiles();
-    $("token").value = "";
-    $("connection").textContent = "Connected. Shared runs are visible to all token holders." + (applyDisabled ? " Apply is disabled on this server (started with -no-apply)." : "");
+    if (!token) return;
+    $("connection").textContent = "Connected. Shared runs are visible to all token holders." + (applyDisabled ? " Apply and Clear are disabled on this server (started with -no-apply)." : "");
     setConnected(true);
   } catch (error) {
-    token = "";
-    explainModel = "";
-    applyDisabled = false;
-    renderModelField();
-    $("connection").textContent = "Not connected.";
-    setConnected(false);
+    disconnect();
     showError(error);
-    render();
+  } finally {
+    button.disabled = false;
   }
+}
+
+$("connect").addEventListener("submit", (event) => {
+  event.preventDefault();
+  connect();
 });
 
 $("parallelism-enabled").addEventListener("change", () => {
@@ -771,8 +818,12 @@ $("plan").addEventListener("submit", async (event) => {
       }
       body = { directory: $("directory").value, projectId: projectID, operation, env };
     }
-    if (operation === "init") body.upgrade = $("upgrade").checked;
-    else {
+    if (operation === "clear") {
+      if (!window.confirm(`Run ./clear.sh for profile "${body.profile}"? This may permanently delete files, including local Terraform state.`)) return;
+      body.confirm = true;
+    } else if (operation === "init") {
+      body.upgrade = $("upgrade").checked;
+    } else {
       const parallelism = $("parallelism-enabled").checked ? $("parallelism").valueAsNumber : 0;
       if ($("parallelism-enabled").checked && (!Number.isSafeInteger(parallelism) || parallelism < 1)) {
         throw new Error("Parallelism must be a positive whole number.");
@@ -861,7 +912,16 @@ try {
   showProject();
 } catch (error) {
   showError(new Error("Could not load projects in this browser: " + error.message));
-  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "profile", "reload-profiles", "init", "plan-button", "apply"]) $(id).disabled = true;
+  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "profile", "reload-profiles", "init", "plan-button", "apply", "clear"]) $(id).disabled = true;
+}
+
+if (storageReady) {
+  try {
+    const savedSession = sessionStorage.getItem(sessionKey);
+    if (savedSession) connect(savedSession);
+  } catch (error) {
+    showError(new Error("Cannot restore the browser session: " + error.message));
+  }
 }
 
 window.addEventListener("storage", (event) => {
@@ -873,7 +933,7 @@ window.addEventListener("storage", (event) => {
 });
 
 setInterval(async () => {
-  if (!token || polling) return;
+  if (!token || polling || $("connect").querySelector("button").disabled) return;
   polling = true;
   try {
     await refresh();
@@ -884,6 +944,7 @@ setInterval(async () => {
     $("init").disabled = true;
     $("plan-button").disabled = true;
     $("apply").disabled = true;
+    $("clear").disabled = true;
     $("cancel").disabled = true;
     $("approve").disabled = true;
     $("reject").disabled = true;

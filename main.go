@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -71,6 +72,7 @@ type runSeries struct {
 type server struct {
 	mu           sync.Mutex
 	token        [32]byte
+	session      string
 	terraform    string
 	profilesPath string
 	noApply      bool
@@ -89,7 +91,7 @@ func newServer(token, terraform string) (*server, error) {
 	if len(token) < 32 {
 		return nil, errors.New("TFWRAP_TOKEN must contain at least 32 characters")
 	}
-	return &server{token: sha256.Sum256([]byte(token)), terraform: terraform, runNumbers: make(map[runSeries]int)}, nil
+	return &server{token: sha256.Sum256([]byte(token)), session: rand.Text(), terraform: terraform, runNumbers: make(map[runSeries]int)}, nil
 }
 
 func directory(path string) (string, error) {
@@ -142,6 +144,9 @@ func decode(w http.ResponseWriter, req *http.Request, value any) bool {
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/session", func(w http.ResponseWriter, req *http.Request) {
+		sendJSON(w, 200, map[string]string{"session": s.session})
+	})
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, req *http.Request) {
 		config := map[string]string{}
 		if s.ollamaURL != "" {
@@ -202,7 +207,8 @@ func (s *server) handler() http.Handler {
 		if strings.HasPrefix(req.URL.Path, "/api/") {
 			token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 			hash := sha256.Sum256([]byte(token))
-			if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare(hash[:], s.token[:]) != 1 {
+			valid := subtle.ConstantTimeCompare(hash[:], s.token[:]) | subtle.ConstantTimeCompare([]byte(token), []byte(s.session))
+			if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") || valid != 1 {
 				apiError(w, 401, "invalid access token")
 				return
 			}
@@ -248,10 +254,12 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		Parallelism *int              `json:"parallelism"`
 		Env         map[string]string `json:"env"`
 		Profile     string            `json:"profile"`
+		Confirm     bool              `json:"confirm"`
 	}
 	if !decode(w, req, &input) {
 		return
 	}
+	clearAllowed := false
 	if input.Profile != "" {
 		if input.Directory != "" || len(input.Env) > 0 {
 			apiError(w, 400, "a profile cannot be combined with a directory or environment variables")
@@ -268,6 +276,7 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		input.Directory, input.Env = selected.Directory, selected.Env
+		clearAllowed = selected.Clear
 	}
 	if len(input.ProjectID) > 128 || strings.ContainsAny(input.ProjectID, "\x00\r\n") {
 		apiError(w, 400, "invalid project ID")
@@ -276,19 +285,29 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	if input.Operation == "" {
 		input.Operation = "plan"
 	}
-	if input.Operation != "init" && input.Operation != "plan" && input.Operation != "apply" {
-		apiError(w, 400, "operation must be init, plan, or apply")
+	if input.Operation != "init" && input.Operation != "plan" && input.Operation != "apply" && input.Operation != "clear" {
+		apiError(w, 400, "operation must be init, plan, apply, or clear")
 		return
 	}
-	if input.Operation == "apply" && s.noApply {
-		apiError(w, 403, "apply is disabled: the server was started with -no-apply")
+	if (input.Operation == "apply" || input.Operation == "clear") && s.noApply {
+		apiError(w, 403, input.Operation+" is disabled: the server was started with -no-apply")
 		return
+	}
+	if input.Operation == "clear" {
+		if !clearAllowed {
+			apiError(w, 403, "clear requires a profile with clear enabled")
+			return
+		}
+		if !input.Confirm {
+			apiError(w, 400, "explicit confirmation is required")
+			return
+		}
 	}
 	if input.Operation != "init" && input.Upgrade != nil {
 		apiError(w, 400, "upgrade is only valid for init")
 		return
 	}
-	if input.Operation == "init" && input.Parallelism != nil {
+	if input.Operation != "plan" && input.Operation != "apply" && input.Parallelism != nil {
 		apiError(w, 400, "parallelism is only valid for plan or apply")
 		return
 	}
@@ -317,6 +336,8 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		status = "planning"
 	} else if input.Operation == "apply" {
 		status = "applying"
+	} else if input.Operation == "clear" {
+		status = "clearing"
 	}
 	if len(s.runs) >= 20 {
 		old := s.runs[0]
@@ -458,11 +479,17 @@ func (o outputWriter) Write(data []byte) (int, error) {
 
 func (s *server) command(ctx context.Context, r *run, args ...string) error {
 	writer := outputWriter{s, r}
-	fmt.Fprintf(writer, "\n$ terraform %s\n", strings.Join(args, " "))
-	cmd := exec.CommandContext(ctx, s.terraform, args...)
+	binary := s.terraform
+	if r.Operation == "clear" {
+		binary = "./clear.sh"
+		fmt.Fprintln(writer, "\n$ ./clear.sh")
+	} else {
+		fmt.Fprintf(writer, "\n$ terraform %s\n", strings.Join(args, " "))
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = r.Directory
 	cmd.Env = r.env
-	if args[0] == "apply" {
+	if r.Operation == "apply" {
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open Terraform approval input: %w", err)
@@ -510,6 +537,8 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 		defer cancel()
 		var err error
 		switch operation {
+		case "clear":
+			err = s.command(ctx, r)
 		case "plan", "apply":
 			args := []string{operation, "-input=false"}
 			if operation == "apply" {
@@ -566,7 +595,7 @@ func (s *server) close() {
 }
 
 func main() {
-	noApply := flag.Bool("no-apply", false, "refuse every apply request; the only way to allow apply is to restart without this flag")
+	noApply := flag.Bool("no-apply", false, "refuse apply and clear requests until restarted without this flag")
 	showVersion := flag.Bool("version", false, "print the tf-runner version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "tf-runner %s\nUsage: tf-runner [options]\n", Version)
@@ -593,7 +622,7 @@ func main() {
 	}
 	s.noApply = *noApply
 	if s.noApply {
-		log.Print("apply is disabled (-no-apply); Init and Plan only")
+		log.Print("apply and clear are disabled (-no-apply); Init and Plan only")
 	}
 	s.profilesPath = defaultProfilesPath()
 	defer s.close()

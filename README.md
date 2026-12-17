@@ -44,17 +44,22 @@ Use `tf-runner --help` to see the version and available flags, or
 go run . -no-apply        # or: tf-runner -no-apply
 ```
 
-With this flag the server refuses every Apply request (HTTP 403) and the UI
-shows the Apply button disabled. Init and Plan still work. There is no UI,
+With this flag the server refuses Apply and Clear requests (HTTP 403) and the UI
+disables both buttons. Init and Plan still work. There is no UI,
 API, or environment-variable override: the only way to allow Apply again is to
 restart the app without the flag.
 
 ### What **TFWRAP_TOKEN** is for
 
 It's the one password to the app's API, which can run Terraform with your
-credentials. Every `/api/` request must send it as `Authorization: Bearer <token>`,
-otherwise it gets a `401`. The server refuses to start without it (32+ chars) and
-keeps only a hash of it.
+credentials. The server requires a token of 32+ characters and keeps only its
+hash. Every `/api/` request requires `Authorization: Bearer <token>`.
+
+On **Connect**, the UI exchanges the access token at `POST /api/session` for
+a temporary bearer credential with the same permissions. Only that credential
+is saved in the tab's `sessionStorage`, so refreshing keeps you connected.
+Restarting the server invalidates it even if `TFWRAP_TOKEN` stays the same.
+Treat the session credential as sensitive.
 
 **It protects against:**
 
@@ -62,8 +67,7 @@ keeps only a hash of it.
   be able to start, approve, cancel, or read runs.
 - Other local processes and users hitting `localhost:8080`.
 - Malicious web pages firing requests at the app from your browser. The token is
-  sent in a header, not a cookie, so a browser won't attach it on its own. The UI
-  keeps it in page memory only, so you re-enter it after a reload.
+  sent in a header, not a cookie, so a browser won't attach it on its own.
 
 **It does not protect against:**
 
@@ -149,11 +153,16 @@ n  real output before approving.
   `~/.tf-runner/env.json` on the server:
   ```json
   { "prod": { "directory": "/srv/infra/prod", "env": { "TF_VAR_region": "eu-west-1" } },
-    "test": { "directory": "/srv/infra/test", "env": {} } }
+    "test": { "directory": "/srv/infra/test", "env": {}, "clear": true } }
   ```
   The file is re-read for every run, and the UI only receives profile names,
-  directories, and variable names, never values. Run `chmod 600` on it. The
+  directories, Clear availability, and variable names, never values. Run `chmod 600` on it. The
   same reserved-variable rules and output redaction apply.
+- **Clear** is disabled for manual settings and profiles with `clear` missing
+  or false. After editing the file, click **Reload**. With `"clear": true`,
+  confirming **Clear** runs the executable `./clear.sh` in the profile directory
+  with the profile environment. Review the script first: it runs with server
+  privileges and may permanently delete files, including local Terraform state.
 - **Not inherited:** the server's cloud credentials and the access token.
   **Inherited:** `PATH`, `HOME`, temp dir, locale, certificate settings, and
   `SSH_AUTH_SOCK`. Project values override inherited ones. Providers may still

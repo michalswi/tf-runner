@@ -1,6 +1,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const storageKey = "tf-wrapper-projects";
+const selectedKey = "tf-wrapper-selected-project";
+const envPrefix = "tf-wrapper-env-";
+const sessionKey = "tf-wrapper-session";
 let token = "";
 let projects = [];
 let currentProject = "";
@@ -8,13 +10,17 @@ let runs = [];
 let polling = false;
 let starting = false;
 let storageReady = false;
-let lastStored = null;
+let projectRevision = "";
+let savingProjects = false;
+let projectsDirty = false;
 let renderedOutputRun = "";
+let renderedOutput = "";
 let selectingOutput = false;
 let outputPaused = false;
 let historyRendered = "";
+let runOptionsRendered = "";
 const selections = new Map();
-let profileData = { path: "", profiles: [], error: "" };
+let profileData = { profiles: [], error: "" };
 let explainModel = "";
 let applyDisabled = false;
 const modelKey = "tf-wrapper-llm-model";
@@ -25,23 +31,59 @@ function showError(error) {
   $("error").textContent = error.message;
 }
 
-function saveProjects() {
-  try {
-    if (localStorage.getItem(storageKey) !== lastStored) {
-      storageReady = false;
-      $("storage-error").textContent = "Projects changed in another tab. Copy any unsaved changes and reload this page.";
-      return false;
+async function loadProjects() {
+  const data = await api("projects");
+  const selected = localStorage.getItem(selectedKey);
+  projects = data.projects.map(({ id, name, source, directory = "", profile = "" }) => {
+    const saved = localStorage.getItem(envPrefix + id);
+    const env = saved === null ? [{ key: "", value: "" }] : JSON.parse(saved);
+    if (!Array.isArray(env) || !env.length || env.some((row) =>
+      !row || typeof row.key !== "string" || typeof row.value !== "string")) {
+      throw new Error("Invalid browser environment for project " + name);
     }
-    const saved = JSON.stringify(projects);
-    localStorage.setItem(storageKey, saved);
-    lastStored = saved;
-    storageReady = true;
-    $("storage-error").textContent = "";
-    return true;
+    return { id, name, source, directory, profile, env };
+  });
+  currentProject = projects.some((p) => p.id === selected) ? selected : projects[0].id;
+  projectRevision = data.revision;
+  storageReady = true;
+  $("storage-error").textContent = "";
+  showProject();
+}
+
+function storageError(message) {
+  storageReady = false;
+  $("storage-error").textContent = message;
+  render();
+}
+
+function saveEnvironment() {
+  try {
+    localStorage.setItem(envPrefix + currentProject, JSON.stringify(environmentRows()));
   } catch (error) {
-    storageReady = false;
-    $("storage-error").textContent = "Could not save projects in this browser: " + error.message;
-    return false;
+    storageError("Could not save environment in this browser: " + error.message);
+  }
+}
+
+async function saveProjects() {
+  if (!storageReady) return;
+  projectsDirty = true;
+  if (savingProjects) return;
+  savingProjects = true;
+  try {
+    // Serialize edits so each write uses the revision returned by the preceding one.
+    while (projectsDirty && storageReady) {
+      projectsDirty = false;
+      const metadata = projects.map(({ id, name, source, directory, profile }) => ({
+        id, name, source, ...(source === "profile" ? { profile } : { directory }),
+      }));
+      const result = await api("projects", { revision: projectRevision, projects: metadata });
+      projectRevision = result.revision;
+    }
+  } catch (error) {
+    storageError("Projects not saved: " + error.message);
+  } finally {
+    savingProjects = false;
+    render();
   }
 }
 
@@ -79,7 +121,7 @@ function renderEnvironment() {
       label.textContent = field === "key" ? "Key" : "Value";
       input.addEventListener("input", () => {
         entry[field] = input.value;
-        saveProjects();
+        saveEnvironment();
         render();
       });
       wrapper.append(label, input);
@@ -93,7 +135,7 @@ function renderEnvironment() {
     remove.disabled = entries.length === 1;
     remove.addEventListener("click", () => {
       entries.splice(index, 1);
-      saveProjects();
+      saveEnvironment();
       renderEnvironment();
       render();
       $("env-key-" + Math.min(index, entries.length - 1)).focus();
@@ -106,6 +148,7 @@ function renderEnvironment() {
 
 function renderProfiles() {
   const item = project();
+  if (!item) return;
   const options = profileData.profiles.map((entry) => {
     const option = document.createElement("option");
     option.value = entry.name;
@@ -125,10 +168,9 @@ function renderProfiles() {
   }
   $("profile").replaceChildren(...options);
   $("profile").value = item.profile;
-  const selected = profileData.profiles.find((entry) => entry.name === item.profile);
-  $("profile-info").textContent = profileData.error ? "Could not load profiles: " + profileData.error :
-    selected ? "Directory: " + (selected.directory || "(not set)") + ". Environment variables: " + (selected.envKeys.join(", ") || "none") + ". Values stay on the server." :
-      "Profiles are read from " + (profileData.path || "~/.tf-runner/env.json") + ".";
+  const error = $("profile-error");
+  error.hidden = !profileData.error;
+  error.textContent = profileData.error ? "Could not load profiles: " + profileData.error : "";
 }
 
 function applySource() {
@@ -144,13 +186,19 @@ async function loadProfiles() {
   try {
     profileData = await api("profiles");
   } catch (error) {
-    profileData = { path: "", profiles: [], error: error.message };
+    profileData = { profiles: [], error: error.message };
   }
   renderProfiles();
+  render();
 }
 
 function showProject() {
   const item = project();
+  try {
+    localStorage.setItem(selectedKey, item.id);
+  } catch (error) {
+    showError(new Error("Could not remember the selected project: " + error.message));
+  }
   $("project-name").value = item.name;
   $("directory").value = item.directory;
   renderEnvironment();
@@ -173,19 +221,28 @@ function outputHasSelection() {
     (output.contains(selection.anchorNode) || output.contains(selection.focusNode));
 }
 
-async function api(path, body) {
+async function api(path, body, credential = token) {
   const response = await fetch("/api/" + path, {
     method: body === undefined ? "GET" : "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const data = await response.json();
+  if (response.status === 401 && credential && credential === token) {
+    disconnect();
+    try {
+      sessionStorage.removeItem(sessionKey);
+    } catch (error) {
+      throw new Error("Session expired. Could not clear browser session: " + error.message);
+    }
+    throw new Error("Session expired. Enter your access token to reconnect.");
+  }
   if (!response.ok) throw new Error(data.error || "Request failed: " + response.status);
   return data;
 }
 
 function runLabel(run) {
-  return run.operation[0].toUpperCase() + run.operation.slice(1) + " #" + run.number;
+  return run.operation[0].toUpperCase() + run.operation.slice(1) + " #" + run.number + (run.targeted ? " (targeted)" : "");
 }
 
 // Compares the table with Terraform's own "Plan: X to add, Y to change, Z to destroy." line.
@@ -204,24 +261,39 @@ function planCountCheck(data) {
   return check;
 }
 
-function renderSummary(data, runId) {
+function updateTargetButton() {
+  $("plan-selected").disabled = $("plan-button").disabled || !$("summary").querySelector('input[name="target"]:checked');
+}
+
+function renderSummary(data, run) {
+  const canTarget = run.operation === "plan" && run.projectId === currentProject && data.changes.length > 0;
+  const button = $("plan-selected");
+  button.hidden = !canTarget;
+  button.onclick = () => {
+    const selected = $("summary").querySelector('input[name="target"]:checked');
+    if (!canTarget || !selected || run.projectId !== currentProject || $("plan-button").disabled) return;
+    $("summary-dialog").close();
+    if ($("plan").reportValidity()) startRun("plan", { runId: run.id, resource: selected.value });
+  };
   const nodes = [];
   const caption = document.createElement("p");
   caption.textContent = data.totals || "";
   const note = document.createElement("p");
   note.textContent = "The table is parsed from the Terraform output." +
+    (canTarget ? " Select one resource to plan it and its dependencies. Apply always runs a full plan." : "") +
     (explainModel ? " Use Explain on a row for an LLM-generated description of that change." : "");
   nodes.push(caption, note);
   const check = planCountCheck(data);
   if (check) nodes.push(check);
-  if (data.changes.length) nodes.push(changesTable(data.changes, runId));
+  if (data.changes.length) nodes.push(changesTable(data.changes, run.id, canTarget));
   $("summary").replaceChildren(...nodes);
+  updateTargetButton();
 }
 
 const actionNames = ["create", "update", "replace", "destroy", "read"];
 
 // Builds the changes table once; filtering and sorting only rebuild the body so focus stays on the controls.
-function changesTable(changes, runId) {
+function changesTable(changes, runId, canTarget) {
   const rows = changes.map((change, index) => ({ ...change, number: index + 1 }));
   let filter = "";
   let sort = { key: "", direction: 1 };
@@ -295,10 +367,31 @@ function changesTable(changes, runId) {
     const shown = rows.filter((row) => !filter || row.action === filter);
     if (sort.key) shown.sort((a, b) => sort.direction * a[sort.key].localeCompare(b[sort.key]) || a.number - b.number);
     count.textContent = "Showing " + shown.length + " of " + rows.length + " changes.";
+    const selected = body.querySelector('input[name="target"]:checked')?.dataset.row;
     body.replaceChildren(...shown.flatMap((change) => {
       const row = document.createElement("tr");
       const number = row.insertCell();
       number.textContent = change.number;
+      if (canTarget) {
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.name = "target";
+        checkbox.value = change.resource;
+        checkbox.dataset.row = String(change.number);
+        checkbox.disabled = change.resource.includes("[redacted]");
+        checkbox.checked = !checkbox.disabled && checkbox.dataset.row === selected;
+        checkbox.setAttribute("aria-label", "Target " + change.resource);
+        if (checkbox.disabled) checkbox.title = "Redacted addresses cannot be targeted";
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) {
+            for (const other of body.querySelectorAll('input[name="target"]:checked')) {
+              if (other !== checkbox) other.checked = false;
+            }
+          }
+          updateTargetButton();
+        });
+        number.prepend(checkbox);
+      }
       row.insertCell().textContent = change.resource;
       const badge = document.createElement("span");
       badge.textContent = change.action;
@@ -317,6 +410,7 @@ function changesTable(changes, runId) {
       cell.textContent = state.error ? "Could not explain this change: " + state.error : state.text + " (LLM-generated by " + state.model + "; verify against the output.)";
       return [row, detail];
     }));
+    if (canTarget) updateTargetButton();
   }
 
   const select = document.createElement("select");
@@ -358,7 +452,7 @@ function changesTable(changes, runId) {
 function renderHistory() {
   if ($("history-panel").hidden) return;
   const events = runs.filter((run) => run.projectId === currentProject)
-    .flatMap((run) => (run.events || []).map((event) => ({ ...event, runId: run.id, number: run.number })))
+    .flatMap((run) => (run.events || []).map((event) => ({ ...event, runId: run.id, number: run.number, targeted: run.targeted })))
     .sort((a, b) => b.sequence - a.sequence);
   const signature = JSON.stringify([currentProject, Boolean(token), events]);
   if (signature === historyRendered) return;
@@ -385,6 +479,39 @@ function renderHistory() {
   $("history-list").replaceChildren(...entries);
 }
 
+function renderOutput(output, text) {
+  const fragment = document.createDocumentFragment();
+  let color = "";
+  let bold = false;
+  let offset = 0;
+  function append(value) {
+    if (!value) return;
+    if (!color && !bold) {
+      fragment.append(value);
+      return;
+    }
+    const span = document.createElement("span");
+    if (color) span.classList.add(color);
+    if (bold) span.classList.add("ansi-bold");
+    span.textContent = value;
+    fragment.append(span);
+  }
+  for (const match of text.matchAll(/\x1b\[([0-9;]*)m/g)) {
+    append(text.slice(offset, match.index));
+    offset = match.index + match[0].length;
+    for (const code of match[1].split(";").map(Number)) {
+      if (code === 0 || code === 22) bold = false;
+      if (code === 0 || code === 39) color = "";
+      if (code === 1) bold = true;
+      if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+        color = "ansi-" + (code % 10);
+      }
+    }
+  }
+  append(text.slice(offset));
+  output.replaceChildren(fragment);
+}
+
 function render() {
   const tabs = projects.map((item) => {
     const button = document.createElement("button");
@@ -400,7 +527,11 @@ function render() {
     return button;
   });
   $("projects").replaceChildren(...tabs);
-  $("remove-project").disabled = projects.length === 1;
+  $("projects-body").inert = !storageReady;
+  $("plan").inert = !storageReady;
+  $("add-project").disabled = !storageReady;
+  $("remove-project").disabled = !storageReady || savingProjects || projects.length === 1;
+  $("project-name").disabled = !storageReady;
 
   const visible = visibleRuns();
   const key = selectionKey();
@@ -408,39 +539,46 @@ function render() {
   if (!visible.some((run) => run.id === selected)) selected = visible.at(-1)?.id || "";
   selections.set(key, selected);
   const options = visible.slice().reverse().map((run) => {
-    const option = document.createElement("option");
-    option.value = run.id;
     const projectName = projects.find((item) => item.id === run.projectId)?.name || run.projectId || "Unassigned project";
-    option.textContent = runLabel(run) + " - " + run.status + ($("all-runs").checked ? " - " + projectName + " - " + run.directory : "");
-    return option;
+    const label = runLabel(run) + " - " + run.status + ($("all-runs").checked ? " - " + projectName + " - " + run.directory : "");
+    return [run.id, label];
   });
-  if (!options.length) {
-    const option = document.createElement("option");
-    option.value = "";
-    option.textContent = "No runs yet";
-    options.push(option);
+  if (!options.length) options.push(["", "No runs yet"]);
+  // Replacing options during a poll can interrupt the native dropdown before change fires.
+  const signature = JSON.stringify(options);
+  const optionsChanged = signature !== runOptionsRendered;
+  if (optionsChanged) {
+    $("runs").replaceChildren(...options.map(([id, label]) => new Option(label, id)));
+    runOptionsRendered = signature;
   }
-  $("runs").replaceChildren(...options);
-  $("runs").value = selected;
+  if (optionsChanged || selected !== renderedOutputRun) $("runs").value = selected;
   const run = visible.find((item) => item.id === selected);
-  const busy = starting || runs.some((item) => ["initializing", "planning", "applying", "awaiting_approval", "cancelling"].includes(item.status));
+  const active = ["initializing", "planning", "applying", "clearing", "awaiting_approval"];
+  const busy = starting || savingProjects || runs.some((item) => active.includes(item.status) || item.status === "cancelling");
   $("init").disabled = !token || !storageReady || busy;
   $("plan-button").disabled = !token || !storageReady || busy;
+  if ($("summary-dialog").open) updateTargetButton();
   $("apply").disabled = !token || !storageReady || busy || applyDisabled;
   $("apply").title = applyDisabled ? "Apply is disabled: the server was started with -no-apply" : "";
-  $("cancel").disabled = starting || !token || !run || !["initializing", "planning", "applying", "awaiting_approval"].includes(run.status);
+  const canClear = project()?.source === "profile" && profileData.profiles.some((entry) =>
+    entry.name === project().profile && entry.clear === true);
+  $("clear").disabled = $("apply").disabled || !canClear;
+  $("clear").title = applyDisabled ? "Clear is disabled by -no-apply" :
+    canClear ? "Run ./clear.sh in the profile directory" : "Select a JSON profile with clear enabled";
+  $("cancel").disabled = starting || !token || !run || !active.includes(run.status);
   $("status").textContent = run ? run.status : "Idle";
   $("run-directory").textContent = run ? run.directory + " | " + run.created : "No run selected.";
   const output = $("output");
   const outputRun = run?.id || "";
-  const text = run ? run.output + (run.error ? "\nError: " + run.error : "") : "";
+  const text = run ? (run.ansiOutput || run.output) + (run.error ? "\x1b[0m\nError: " + run.error : "") : "";
   if (outputRun !== renderedOutputRun) $("copy-status").textContent = "";
-  if (output.textContent !== text) {
+  if (renderedOutput !== text) {
     if (outputRun === renderedOutputRun && (selectingOutput || outputHasSelection())) {
       outputPaused = true;
     } else {
       const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-      output.textContent = text;
+      renderOutput(output, text);
+      renderedOutput = text;
       if (atBottom) output.scrollTop = output.scrollHeight;
       outputPaused = false;
       $("copy-status").textContent = "";
@@ -533,7 +671,9 @@ $("history-toggle").addEventListener("click", () => {
   renderHistory();
 });
 
+const runsHome = $("runs").parentElement;
 $("expand-output").addEventListener("click", () => {
+  $("close-output").before($("runs"));
   $("dialog-output").append($("output-view"));
   $("expand-output").hidden = true;
   $("expand-output").setAttribute("aria-expanded", "true");
@@ -548,6 +688,7 @@ $("output-dialog").addEventListener("keydown", (event) => {
   }
 });
 $("output-dialog").addEventListener("close", () => {
+  runsHome.append($("runs"));
   $("output-home").append($("output-view"));
   $("expand-output").hidden = false;
   $("expand-output").setAttribute("aria-expanded", "false");
@@ -623,11 +764,7 @@ $("add-project").addEventListener("click", () => {
   try {
     const item = newProject();
     projects.push(item);
-    if (!saveProjects()) {
-      projects.pop();
-      render();
-      return;
-    }
+    saveProjects();
     currentProject = item.id;
     $("all-runs").checked = false;
     showProject();
@@ -636,20 +773,24 @@ $("add-project").addEventListener("click", () => {
   }
 });
 
-$("remove-project").addEventListener("click", () => {
+$("remove-project").addEventListener("click", async () => {
   const item = project();
-  if (!window.confirm("Remove project " + item.name + "? Its runs will remain available under all shared runs.")) return;
+  if (!window.confirm("Remove project " + item.name + " for everyone? Its runs will remain available under all shared runs.")) return;
   const index = projects.indexOf(item);
   projects.splice(index, 1);
-  if (!saveProjects()) {
-    projects.splice(index, 0, item);
-    render();
-    return;
-  }
   selections.delete(item.id);
   currentProject = projects[Math.max(0, index - 1)].id;
   $("all-runs").checked = false;
+  const saved = saveProjects();
   showProject();
+  await saved;
+  if (storageReady) {
+    try {
+      localStorage.removeItem(envPrefix + item.id);
+    } catch (error) {
+      showError(new Error("Could not remove local environment: " + error.message));
+    }
+  }
 });
 
 for (const [id, field] of [["project-name", "name"], ["directory", "directory"]]) {
@@ -662,7 +803,7 @@ for (const [id, field] of [["project-name", "name"], ["directory", "directory"]]
 $("add-env").addEventListener("click", () => {
   const entries = environmentRows();
   entries.push({ key: "", value: "" });
-  saveProjects();
+  saveEnvironment();
   renderEnvironment();
   render();
   $("env-key-" + (entries.length - 1)).focus();
@@ -674,52 +815,96 @@ for (const radio of document.querySelectorAll('input[name="source"]')) {
     project().source = radio.value;
     saveProjects();
     applySource();
+    render();
   });
 }
 $("profile").addEventListener("change", () => {
   project().profile = $("profile").value;
   saveProjects();
   renderProfiles();
+  render();
 });
 $("reload-profiles").addEventListener("click", loadProfiles);
 
-$("connect").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  token = $("token").value;
+function disconnect() {
+  token = "";
+  storageReady = false;
+  projects = [];
+  currentProject = "";
+  $("project-name").value = "";
+  $("directory").value = "";
+  $("env-rows").replaceChildren();
+  $("profile").replaceChildren();
+  runs = [];
+  selections.clear();
+  profileData = { profiles: [], error: "" };
+  explainModel = "";
+  applyDisabled = false;
+  renderModelField();
+  $("connection").textContent = "Not connected.";
+  setConnected(false);
+  render();
+}
+
+async function connect(savedSession) {
+  const button = $("connect").querySelector("button");
+  if (button.disabled || savingProjects) return;
+  button.disabled = true;
+  storageReady = false;
+  render();
   $("error").textContent = "";
   try {
+    if (savedSession) {
+      token = savedSession;
+    } else {
+      const result = await api("session", {}, $("token").value);
+      token = result.session;
+      $("token").value = "";
+      try {
+        sessionStorage.setItem(sessionKey, token);
+      } catch (error) {
+        showError(new Error("Cannot save the session for reloads: " + error.message));
+      }
+    }
     const config = await api("config");
     explainModel = config.explainModel || "";
     applyDisabled = config.applyDisabled === "true";
     renderModelField();
+    await loadProjects();
     await refresh();
     await loadProfiles();
-    $("token").value = "";
-    $("connection").textContent = "Connected. Shared runs are visible to all token holders." + (applyDisabled ? " Apply is disabled on this server (started with -no-apply)." : "");
+    if (!token) return;
+    $("connection").textContent = "Connected. Shared runs are visible to all token holders." + (applyDisabled ? " Apply and Clear are disabled on this server (started with -no-apply)." : "");
     setConnected(true);
   } catch (error) {
-    token = "";
-    explainModel = "";
-    applyDisabled = false;
-    renderModelField();
-    $("connection").textContent = "Not connected.";
-    setConnected(false);
-    showError(error);
-    render();
+    disconnect();
+    $("connection").textContent = "Could not connect: " + error.message;
+    if ($("connect-panel").classList.contains("collapsed")) $("connect-toggle").click();
+  } finally {
+    button.disabled = false;
   }
+}
+
+$("connect").addEventListener("submit", (event) => {
+  event.preventDefault();
+  connect();
 });
 
 $("parallelism-enabled").addEventListener("change", () => {
   $("parallelism").disabled = !$("parallelism-enabled").checked;
 });
 
-$("plan").addEventListener("submit", async (event) => {
+$("plan").addEventListener("submit", (event) => {
   event.preventDefault();
+  startRun(event.submitter?.value || "plan");
+});
+
+async function startRun(operation, target) {
+  if (!storageReady || savingProjects) return;
   $("error").textContent = "";
   starting = true;
   render();
   const projectID = currentProject;
-  const operation = event.submitter?.value || "plan";
   try {
     let body;
     if (project().source === "profile") {
@@ -737,14 +922,19 @@ $("plan").addEventListener("submit", async (event) => {
       }
       body = { directory: $("directory").value, projectId: projectID, operation, env };
     }
-    if (operation === "init") body.upgrade = $("upgrade").checked;
-    else {
+    if (operation === "clear") {
+      if (!window.confirm(`Run ./clear.sh for profile "${body.profile}"? This may permanently delete files, including local Terraform state.`)) return;
+      body.confirm = true;
+    } else if (operation === "init") {
+      body.upgrade = $("upgrade").checked;
+    } else {
       const parallelism = $("parallelism-enabled").checked ? $("parallelism").valueAsNumber : 0;
       if ($("parallelism-enabled").checked && (!Number.isSafeInteger(parallelism) || parallelism < 1)) {
         throw new Error("Parallelism must be a positive whole number.");
       }
       body.parallelism = parallelism;
     }
+    if (target) body.target = target;
     const run = await api("runs", body);
     selections.set(projectID, run.id);
     selections.set("all", run.id);
@@ -755,7 +945,7 @@ $("plan").addEventListener("submit", async (event) => {
     starting = false;
     render();
   }
-});
+}
 
 $("runs").addEventListener("change", () => {
   selections.set(selectionKey(), $("runs").value);
@@ -791,7 +981,7 @@ $("summarize").addEventListener("click", async () => {
   render();
   try {
     const data = await api("runs/" + run.id + "/summary", {});
-    renderSummary(data, run.id);
+    renderSummary(data, run);
     $("summary-dialog-title").textContent = runLabel(run) + " summary";
     $("summary-dialog").showModal();
   } catch (error) {
@@ -803,43 +993,26 @@ $("summarize").addEventListener("click", async () => {
   }
 });
 
+render();
 try {
-  const saved = localStorage.getItem(storageKey);
-  lastStored = saved;
-  projects = saved === null ? [newProject()] : JSON.parse(saved);
-  if (!Array.isArray(projects) || !projects.length || projects.some((item) =>
-    !item || typeof item.id !== "string" || !/^[0-9a-f]{32}$/.test(item.id) ||
-    typeof item.name !== "string" || typeof item.directory !== "string" ||
-    (item.env !== undefined && (!Array.isArray(item.env) || !item.env.length ||
-      item.env.some((entry) => !entry || typeof entry.key !== "string" || typeof entry.value !== "string")))) ||
-    new Set(projects.map((item) => item.id)).size !== projects.length) {
-    throw new Error("Saved project data is invalid.");
-  }
-  projects = projects.map(({ id, name, directory, env, source, profile }) => ({
-    id, name, directory,
-    source: source === "profile" ? "profile" : "manual",
-    profile: typeof profile === "string" ? profile : "",
-    env: env === undefined ? [{ key: "", value: "" }] : env.map(({ key, value }) => ({ key, value })),
-  }));
-  currentProject = projects[0].id;
-  if (saved === null) saveProjects();
-  else storageReady = true;
-  showProject();
+  const savedSession = sessionStorage.getItem(sessionKey);
+  if (savedSession) connect(savedSession);
 } catch (error) {
-  showError(new Error("Could not load projects in this browser: " + error.message));
-  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "profile", "reload-profiles", "init", "plan-button", "apply"]) $(id).disabled = true;
+  showError(new Error("Cannot restore the browser session: " + error.message));
 }
 
 window.addEventListener("storage", (event) => {
-  if ((event.key === storageKey && event.newValue !== lastStored) || event.key === null) {
-    storageReady = false;
-    $("storage-error").textContent = "Projects changed in another tab. Copy any unsaved changes and reload this page.";
-    render();
+  if (event.key === null || projects.some((p) => event.key === envPrefix + p.id)) {
+    storageError("Environment changed in another tab. Reload this page before continuing.");
   }
 });
 
+window.addEventListener("beforeunload", (event) => {
+  if (savingProjects) event.preventDefault();
+});
+
 setInterval(async () => {
-  if (!token || polling) return;
+  if (!token || polling || $("connect").querySelector("button").disabled) return;
   polling = true;
   try {
     await refresh();
@@ -849,7 +1022,9 @@ setInterval(async () => {
     setConnected(false);
     $("init").disabled = true;
     $("plan-button").disabled = true;
+    $("plan-selected").disabled = true;
     $("apply").disabled = true;
+    $("clear").disabled = true;
     $("cancel").disabled = true;
     $("approve").disabled = true;
     $("reject").disabled = true;

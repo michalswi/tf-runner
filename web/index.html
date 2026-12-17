@@ -16,7 +16,7 @@
       <div class="row"><h2>Connect <span id="connection-dot" class="dot" role="img" aria-label="Not connected" title="Not connected"></span></h2><button id="connect-toggle" class="secondary" type="button" aria-expanded="true" aria-controls="connect-body" aria-label="Collapse Connect" title="Collapse Connect">&#9650;</button></div>
       <div id="connect-body">
       <form id="connect"><label for="token">Access token</label><div class="row"><input id="token" type="password" autocomplete="off" required placeholder="Server access token"><button>Connect</button></div></form>
-      <p id="connection">Not connected. Your token stays in this page's memory.</p>
+      <p id="connection">Not connected. This tab stays connected across reloads until the server restarts.</p>
       </div>
     </section>
     <section id="projects-panel" class="panel projects collapsible" aria-label="Projects">
@@ -32,9 +32,9 @@
         <input id="project-name" form="plan" required maxlength="100" aria-describedby="project-name-hint">
         <p id="project-name-hint">Up to 100 characters. Changes are saved automatically.</p>
       </div>
-      <p>Project names, directories, and environment values are saved in this browser. Values, including credentials, are stored without application encryption and may be readable by anyone with access to this browser profile.</p>
-      <p id="storage-error" role="alert"></p>
+      <p>Project names, manual directories, and profile selections are shared on the server. Manual environment variables are saved unencrypted in this browser only.</p>
       </div>
+      <p id="storage-error" role="alert"></p>
     </section>
     <div class="workspace">
       <section id="terraform-panel" class="panel">
@@ -51,7 +51,7 @@
         <form id="plan">
           <fieldset id="source-group">
             <legend>Settings source</legend>
-            <label class="checkbox"><input type="radio" name="source" value="manual" checked> Directory and key/value variables (saved in this browser)</label>
+            <label class="checkbox"><input type="radio" name="source" value="manual" checked> Shared directory and browser-local key/value variables</label>
             <label class="checkbox"><input type="radio" name="source" value="profile"> JSON profile (<code>~/.tf-runner/env.json</code> on the server)</label>
           </fieldset>
           <div id="manual-settings">
@@ -66,8 +66,7 @@
           <div id="profile-settings" hidden>
             <label for="profile">Profile</label>
             <div class="row"><select id="profile"></select><button id="reload-profiles" class="secondary" type="button">Reload</button></div>
-            <p id="profile-info"></p>
-            <p>The file maps profile names to a directory and env variables: <code>{"prod": {"directory": "/path", "env": {"KEY": "value"}}}</code>. It is read on the server for each run, so values never reach the browser. Restrict it with <code>chmod 600</code>.</p>
+            <p id="profile-error" role="alert" hidden></p>
           </div>
         </form>
         </div>
@@ -79,9 +78,10 @@
           <button id="init" form="plan" type="submit" value="init" disabled>Init</button>
           <button id="plan-button" form="plan" type="submit" value="plan" disabled>Plan</button>
           <button id="apply" form="plan" type="submit" value="apply" disabled>Apply</button>
+          <button id="clear" form="plan" type="submit" value="clear" formnovalidate disabled>Clear</button>
         </div>
         <section id="history-panel" aria-label="Project history" hidden>
-          <p>App operations only, shown in your local time. Init, Plan, and Apply are numbered separately per project and each have separate run output. History covers the last 20 runs; history and counters reset when the server restarts.</p>
+          <p>App operations only, shown in your local time. Init, Plan, Apply, and Clear are numbered separately per project and each have separate run output. History covers the last 20 runs; history and counters reset when the server restarts.</p>
           <p id="history-empty"></p>
           <ol id="history-list" class="history-list"></ol>
         </section>
@@ -113,9 +113,11 @@
     </div>
     <p class="notice">Terraform can modify real infrastructure. Only trusted operators should have access. Init, Plan, and Apply run independently; Init is never automatic. Apply generates its own plan and waits for approval when changes are proposed. Review its output before approving. Cancelling does not roll back changes.</p>
   </main>
+  <footer>Copyright &copy; 2049 michalswi</footer>
   <dialog id="summary-dialog" aria-labelledby="summary-dialog-title">
     <div class="row">
       <h2 id="summary-dialog-title">Plan summary</h2>
+      <button id="plan-selected" type="button" hidden disabled>Targeted plan</button>
       <button id="close-summary" class="secondary" type="button" autofocus>Close</button>
     </div>
     <div id="summary"></div>

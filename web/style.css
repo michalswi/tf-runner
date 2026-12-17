@@ -13,6 +13,7 @@ h2 { font-size: 18px; margin: 0 0 18px; }
 p { color: var(--muted); font-size: 13px; line-height: 1.6; }
 header p { margin: 5px 0 0; }
 main { max-width: 1500px; margin: auto; padding: 28px 5%; }
+footer { text-align: center; padding-bottom: 24px; color: var(--muted); font-size: 13px; }
 .workspace { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(350px, 2fr); gap: 20px; margin-top: 20px; }
 .panel { border: 1px solid var(--border); border-radius: 12px; padding: 22px; background: var(--panel); min-width: 0; }
 .dot { display: inline-block; width: 12px; height: 12px; margin-left: 8px; border-radius: 50%; background: #d64545; vertical-align: middle; }
@@ -32,7 +33,7 @@ main { max-width: 1500px; margin: auto; padding: 28px 5%; }
 .project-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .tabs button { background: var(--btn2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.tabs button[aria-pressed="true"] { background: #8d72ef; }
+.tabs button[aria-pressed="true"] { background: #15803d; }
 .project-name { max-width: 32rem; margin-top: 16px; }
 .history-list { list-style: none; padding: 0; margin: 0 0 18px; }
 .history-list li { margin-bottom: 8px; }
@@ -60,6 +61,15 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .execution #output-home #output-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .output-box { position: relative; flex: 1; min-height: 240px; }
 .output-box pre { position: absolute; inset: 0; height: auto; }
+.ansi-bold { font-weight: 700; }
+.ansi-0 { color: var(--muted); }
+.ansi-1 { color: var(--error); }
+.ansi-2 { color: light-dark(#13733a, #65e29a); }
+.ansi-3 { color: light-dark(#865600, #ffd166); }
+.ansi-4 { color: light-dark(#2359b8, #82b4ff); }
+.ansi-5 { color: light-dark(#923099, #e49aff); }
+.ansi-6 { color: light-dark(#006f80, #63dcea); }
+.ansi-7 { color: var(--fg); }
 select { width: auto; max-width: 50%; }
 #github-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; color: #fff; background: var(--btn2); text-decoration: none; white-space: nowrap; }
 #github-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -71,6 +81,9 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 #output-dialog { width: min(1100px, 94vw); height: min(760px, 88vh); min-width: min(360px, 94vw); min-height: min(320px, 90vh); max-width: 94vw; max-height: 94vh; margin: auto; padding: 22px; border: 1px solid var(--input-border); border-radius: 12px; background: var(--panel); color: inherit; resize: both; overflow: auto; }
 #output-dialog::backdrop { background: var(--backdrop); }
 #output-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+#output-dialog > .row { flex-wrap: wrap; }
+#output-dialog-title { margin-right: auto; }
+#output-dialog #runs { max-width: 100%; }
 #dialog-output { display: flex; flex: 1; min-height: 0; }
 #output-dialog #output-view { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 #output-dialog .output-box { flex: 1; min-height: 120px; }
@@ -80,12 +93,15 @@ pre { background: var(--pre-bg); border: 1px solid var(--border); border-radius:
 code { font-family: ui-monospace, monospace; font-size: 12px; }
 #summary-dialog { width: min(1000px, 94vw); height: min(700px, 88vh); max-width: 94vw; max-height: 94vh; margin: auto; padding: 22px; border: 1px solid var(--input-border); border-radius: 12px; background: var(--panel); color: inherit; resize: both; overflow: hidden; }
 #summary-dialog::backdrop { background: var(--backdrop); }
+#summary-dialog > .row { flex-wrap: wrap; }
+#summary-dialog-title { margin-right: auto; }
 #summary-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
 #summary { flex: 1; min-height: 0; overflow: auto; }
 #summary th { position: sticky; top: 0; background: var(--panel); }
 #summary p { margin: 0 0 8px; }
 #summary .check-ok { color: #2e8b57; }
-#summary td:first-child { font-family: inherit; color: var(--muted); }
+#summary td:first-child { font-family: inherit; color: var(--muted); white-space: nowrap; }
+#summary input[name="target"] { width: auto; margin: 0 8px 0 0; vertical-align: middle; }
 #summary button.sort { background: none; color: inherit; padding: 0; font: inherit; font-weight: 700; }
 #summary .table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 8px; }
 #summary .table-toolbar p { margin: 0; }

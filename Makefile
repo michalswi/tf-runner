@@ -1,7 +1,7 @@
 GOLANG_VERSION := 1.26.10
 
 APP_NAME := tf-runner
-APP_VERSION := 0.2.1
+APP_VERSION := $(shell awk -F'"' '/^var Version = / {print $$2}' vars.go)
 
 .DEFAULT_GOAL := help
 .PHONY: build build-mac build-linux

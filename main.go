@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,9 +43,11 @@ type run struct {
 	Number      int        `json:"number"`
 	ProjectID   string     `json:"projectId,omitempty"`
 	Operation   string     `json:"operation"`
+	Targeted    bool       `json:"targeted,omitempty"`
 	Directory   string     `json:"directory"`
 	Status      string     `json:"status"`
 	Output      string     `json:"output"`
+	ANSIOutput  string     `json:"ansiOutput,omitempty"`
 	Created     string     `json:"created"`
 	Error       string     `json:"error,omitempty"`
 	Events      []runEvent `json:"events"`
@@ -69,8 +73,11 @@ type runSeries struct {
 type server struct {
 	mu           sync.Mutex
 	token        [32]byte
+	session      string
 	terraform    string
 	profilesPath string
+	projectsPath string
+	projectsMu   sync.Mutex
 	noApply      bool
 	ollamaURL    string
 	ollamaModel  string
@@ -87,7 +94,7 @@ func newServer(token, terraform string) (*server, error) {
 	if len(token) < 32 {
 		return nil, errors.New("TFWRAP_TOKEN must contain at least 32 characters")
 	}
-	return &server{token: sha256.Sum256([]byte(token)), terraform: terraform, runNumbers: make(map[runSeries]int)}, nil
+	return &server{token: sha256.Sum256([]byte(token)), session: rand.Text(), terraform: terraform, runNumbers: make(map[runSeries]int)}, nil
 }
 
 func directory(path string) (string, error) {
@@ -140,6 +147,9 @@ func decode(w http.ResponseWriter, req *http.Request, value any) bool {
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/session", func(w http.ResponseWriter, req *http.Request) {
+		sendJSON(w, 200, map[string]string{"session": s.session})
+	})
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, req *http.Request) {
 		config := map[string]string{}
 		if s.ollamaURL != "" {
@@ -151,6 +161,8 @@ func (s *server) handler() http.Handler {
 		sendJSON(w, 200, config)
 	})
 	mux.HandleFunc("GET /api/profiles", s.listProfiles)
+	mux.HandleFunc("GET /api/projects", s.handleProjects)
+	mux.HandleFunc("POST /api/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		items := make([]*run, len(s.runs))
@@ -200,7 +212,8 @@ func (s *server) handler() http.Handler {
 		if strings.HasPrefix(req.URL.Path, "/api/") {
 			token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 			hash := sha256.Sum256([]byte(token))
-			if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare(hash[:], s.token[:]) != 1 {
+			valid := subtle.ConstantTimeCompare(hash[:], s.token[:]) | subtle.ConstantTimeCompare([]byte(token), []byte(s.session))
+			if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") || valid != 1 {
 				apiError(w, 401, "invalid access token")
 				return
 			}
@@ -237,6 +250,29 @@ func environment(values map[string]string) ([]string, []string, error) {
 	return env, secrets, nil
 }
 
+type planTarget struct {
+	RunID    string `json:"runId"`
+	Resource string `json:"resource"`
+}
+
+// Check the exact displayed address, including any module and instance keys.
+func (s *server) validTarget(target planTarget, projectID, dir string) bool {
+	if target.Resource == "" || strings.Contains(target.Resource, "[redacted]") || strings.ContainsAny(target.Resource, "\x00\r\n") {
+		return false
+	}
+	for _, r := range s.runs {
+		if r.ID == target.RunID && r.Operation == "plan" && r.ProjectID == projectID && r.Directory == dir {
+			for _, change := range parsePlan(r.Output) {
+				if change.Resource == target.Resource {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
 func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	var input struct {
 		Directory   string            `json:"directory"`
@@ -244,12 +280,15 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		Operation   string            `json:"operation"`
 		Upgrade     *bool             `json:"upgrade"`
 		Parallelism *int              `json:"parallelism"`
+		Target      *planTarget       `json:"target"`
 		Env         map[string]string `json:"env"`
 		Profile     string            `json:"profile"`
+		Confirm     bool              `json:"confirm"`
 	}
 	if !decode(w, req, &input) {
 		return
 	}
+	clearAllowed := false
 	if input.Profile != "" {
 		if input.Directory != "" || len(input.Env) > 0 {
 			apiError(w, 400, "a profile cannot be combined with a directory or environment variables")
@@ -266,6 +305,7 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		input.Directory, input.Env = selected.Directory, selected.Env
+		clearAllowed = selected.Clear
 	}
 	if len(input.ProjectID) > 128 || strings.ContainsAny(input.ProjectID, "\x00\r\n") {
 		apiError(w, 400, "invalid project ID")
@@ -274,19 +314,33 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	if input.Operation == "" {
 		input.Operation = "plan"
 	}
-	if input.Operation != "init" && input.Operation != "plan" && input.Operation != "apply" {
-		apiError(w, 400, "operation must be init, plan, or apply")
+	if input.Operation != "init" && input.Operation != "plan" && input.Operation != "apply" && input.Operation != "clear" {
+		apiError(w, 400, "operation must be init, plan, apply, or clear")
 		return
 	}
-	if input.Operation == "apply" && s.noApply {
-		apiError(w, 403, "apply is disabled: the server was started with -no-apply")
+	if (input.Operation == "apply" || input.Operation == "clear") && s.noApply {
+		apiError(w, 403, input.Operation+" is disabled: the server was started with -no-apply")
+		return
+	}
+	if input.Operation == "clear" {
+		if !clearAllowed {
+			apiError(w, 403, "clear requires a profile with clear enabled")
+			return
+		}
+		if !input.Confirm {
+			apiError(w, 400, "explicit confirmation is required")
+			return
+		}
+	}
+	if input.Target != nil && input.Operation != "plan" {
+		apiError(w, 400, "target is only valid for plan")
 		return
 	}
 	if input.Operation != "init" && input.Upgrade != nil {
 		apiError(w, 400, "upgrade is only valid for init")
 		return
 	}
-	if input.Operation == "init" && input.Parallelism != nil {
+	if input.Operation != "plan" && input.Operation != "apply" && input.Parallelism != nil {
 		apiError(w, 400, "parallelism is only valid for plan or apply")
 		return
 	}
@@ -310,11 +364,17 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 		apiError(w, 409, "another operation is running or the server is stopping")
 		return
 	}
+	if input.Target != nil && !s.validTarget(*input.Target, input.ProjectID, dir) {
+		apiError(w, 400, "target must be an unredacted resource from a plan for this project and directory; run a new plan")
+		return
+	}
 	status := "initializing"
 	if input.Operation == "plan" {
 		status = "planning"
 	} else if input.Operation == "apply" {
 		status = "applying"
+	} else if input.Operation == "clear" {
+		status = "clearing"
 	}
 	if len(s.runs) >= 20 {
 		old := s.runs[0]
@@ -331,7 +391,7 @@ func (s *server) startRun(w http.ResponseWriter, req *http.Request) {
 	}
 	s.runs = append(s.runs, r)
 	upgrade := input.Upgrade == nil || *input.Upgrade
-	s.launch(r, input.Operation, upgrade)
+	s.launch(r, input.Operation, upgrade, input.Target)
 	sendJSON(w, 202, snapshot(r))
 }
 
@@ -399,11 +459,26 @@ func (s *server) action(w http.ResponseWriter, req *http.Request) {
 func snapshot(r *run) *run {
 	result := *r
 	result.Events = append([]runEvent(nil), r.Events...)
-	for _, secret := range r.secrets {
-		result.Output = strings.ReplaceAll(result.Output, secret, "[redacted]")
-		result.Error = strings.ReplaceAll(result.Error, secret, "[redacted]")
+	if len(r.Events) == 0 || r.Events[len(r.Events)-1].Finished == "" {
+		result.prepareOutput()
 	}
 	return &result
+}
+
+var ansiStyle = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func (r *run) prepareOutput() {
+	colored := r.Output
+	r.Output = ansiStyle.ReplaceAllString(colored, "")
+	for _, secret := range r.secrets {
+		r.Output = strings.ReplaceAll(r.Output, secret, "[redacted]")
+		colored = strings.ReplaceAll(colored, secret, "[redacted]")
+		r.Error = strings.ReplaceAll(r.Error, secret, "[redacted]")
+	}
+	// A style change can split a secret. Only expose equivalent redacted text.
+	if colored != r.Output && ansiStyle.ReplaceAllString(colored, "") == r.Output {
+		r.ANSIOutput = colored
+	}
 }
 
 func (s *server) cleanup(r *run) {
@@ -429,8 +504,9 @@ func (o outputWriter) Write(data []byte) (int, error) {
 			approval.prompt = approval.prompt[len(approval.prompt)-4096:]
 		}
 		// Terraform can split its approval prompt across output writes.
-		if strings.Contains(approval.prompt, "Only 'yes' will be accepted to approve.") &&
-			strings.HasSuffix(strings.TrimSpace(approval.prompt), "Enter a value:") {
+		prompt := ansiStyle.ReplaceAllString(approval.prompt, "")
+		if strings.Contains(prompt, "Only 'yes' will be accepted to approve.") &&
+			strings.HasSuffix(strings.TrimSpace(prompt), "Enter a value:") {
 			o.r.Status = "awaiting_approval"
 			o.r.Events[len(o.r.Events)-1].Status = "awaiting_approval"
 		}
@@ -440,11 +516,17 @@ func (o outputWriter) Write(data []byte) (int, error) {
 
 func (s *server) command(ctx context.Context, r *run, args ...string) error {
 	writer := outputWriter{s, r}
-	fmt.Fprintf(writer, "\n$ terraform %s\n", strings.Join(args, " "))
-	cmd := exec.CommandContext(ctx, s.terraform, args...)
+	binary := s.terraform
+	if r.Operation == "clear" {
+		binary = "./clear.sh"
+		fmt.Fprintln(writer, "\n$ ./clear.sh")
+	} else {
+		fmt.Fprintf(writer, "\n$ terraform %s\n", strings.Join(args, " "))
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = r.Directory
 	cmd.Env = r.env
-	if args[0] == "apply" {
+	if r.Operation == "apply" {
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open Terraform approval input: %w", err)
@@ -474,7 +556,8 @@ func (s *server) command(ctx context.Context, r *run, args ...string) error {
 	return err
 }
 
-func (s *server) launch(r *run, operation string, upgrade bool) {
+func (s *server) launch(r *run, operation string, upgrade bool, target *planTarget) {
+	r.Targeted = target != nil
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	r.cancel = cancel
 	s.active = r
@@ -492,17 +575,21 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 		defer cancel()
 		var err error
 		switch operation {
+		case "clear":
+			err = s.command(ctx, r)
 		case "plan", "apply":
-			args := []string{operation, "-input=false", "-no-color"}
+			args := []string{operation, "-input=false"}
 			if operation == "apply" {
 				args[1] = "-input=true"
+			} else if target != nil {
+				args = append(args, "-target="+target.Resource)
 			}
 			if r.parallelism > 0 {
 				args = append(args, fmt.Sprintf("-parallelism=%d", r.parallelism))
 			}
 			err = s.command(ctx, r, args...)
 		case "init":
-			args := []string{"init", "-input=false", "-no-color"}
+			args := []string{"init", "-input=false"}
 			if upgrade {
 				args = append(args, "-upgrade")
 			}
@@ -527,10 +614,7 @@ func (s *server) launch(r *run, operation string, upgrade bool) {
 		event := &r.Events[eventIndex]
 		event.Status = r.Status
 		event.Finished = time.Now().UTC().Format(time.RFC3339Nano)
-		for _, secret := range r.secrets {
-			r.Output = strings.ReplaceAll(r.Output, secret, "[redacted]")
-			r.Error = strings.ReplaceAll(r.Error, secret, "[redacted]")
-		}
+		r.prepareOutput()
 		s.cleanup(r)
 	}()
 }
@@ -551,8 +635,17 @@ func (s *server) close() {
 }
 
 func main() {
-	noApply := flag.Bool("no-apply", false, "refuse every apply request; the only way to allow apply is to restart without this flag")
+	noApply := flag.Bool("no-apply", false, "refuse apply and clear requests until restarted without this flag")
+	showVersion := flag.Bool("version", false, "print the tf-runner version and exit")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "tf-runner %s\nUsage: tf-runner [options]\n", Version)
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(Version)
+		return
+	}
 	binary, err := exec.LookPath("terraform")
 	if err != nil {
 		log.Fatal("terraform must be installed and available on PATH")
@@ -569,9 +662,13 @@ func main() {
 	}
 	s.noApply = *noApply
 	if s.noApply {
-		log.Print("apply is disabled (-no-apply); Init and Plan only")
+		log.Print("apply and clear are disabled (-no-apply); Init and Plan only")
 	}
 	s.profilesPath = defaultProfilesPath()
+	if s.profilesPath == "" {
+		log.Fatal("cannot locate home directory for project storage")
+	}
+	s.projectsPath = filepath.Join(filepath.Dir(s.profilesPath), "projects.json")
 	defer s.close()
 	addr := os.Getenv("TFWRAP_ADDR")
 	if addr == "" {

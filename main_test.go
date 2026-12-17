@@ -90,6 +90,31 @@ func waitStatus(t *testing.T, s *server, id, status string) run {
 	return run{}
 }
 
+func TestSessionEndsOnRestart(t *testing.T) {
+	s := fixture(t, "exit 0\n")
+	if w := request(t, s, "POST", "/api/session", "incorrect", nil); w.Code != 401 {
+		t.Fatalf("invalid token: %d", w.Code)
+	}
+	w := request(t, s, "POST", "/api/session", testToken, nil)
+	var result struct{ Session string }
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || result.Session == "" || result.Session == testToken {
+		t.Fatal("expected a separate session credential")
+	}
+	if w := request(t, s, "GET", "/api/config", result.Session, nil); w.Code != 200 {
+		t.Fatalf("restore session: %d", w.Code)
+	}
+	restarted := fixture(t, "exit 0\n")
+	if w := request(t, restarted, "GET", "/api/runs", result.Session, nil); w.Code != 401 {
+		t.Fatalf("old session after restart: %d", w.Code)
+	}
+	if w := request(t, restarted, "POST", "/api/session", testToken, nil); w.Code != 200 {
+		t.Fatalf("reconnect after restart: %d", w.Code)
+	}
+}
+
 func TestAuthenticationAndProjectDirectories(t *testing.T) {
 	s := fixture(t, "exit 0\n")
 	for _, token := range []string{"", "incorrect"} {
@@ -281,9 +306,9 @@ test "$TF_VAR_message" = 'literal $(not-a-command)'
 test "$SSH_AUTH_SOCK" = /test/agent.sock
 case "$1" in
   init) exit 9 ;;
-  plan) test "$#" = 4; test "$2" = -input=false; test "$3" = -no-color; test "$4" = -parallelism=100; echo "$PRIVATE_CREDENTIAL"; echo preview ;;
+  plan) test "$#" = 3; test "$2" = -input=false; test "$3" = -parallelism=100; echo "$PRIVATE_CREDENTIAL"; echo preview ;;
   apply)
-    test "$#" = 4; test "$2" = -input=true; test "$3" = -no-color; test "$4" = -parallelism=100
+    test "$#" = 3; test "$2" = -input=true; test "$3" = -parallelism=100
     test "$PRIVATE_CREDENTIAL" = apply-secret-value
     echo "$PRIVATE_CREDENTIAL"
     echo fresh-plan
@@ -344,6 +369,60 @@ esac
 	}
 }
 
+func TestSinglePlanTarget(t *testing.T) {
+	const address = `module.app["test space"].terraform_data.item[0]`
+	s := fixture(t, `if [ "$#" = 3 ]; then
+  echo '  # module.app["test space"].terraform_data.item[0] will be created'
+  echo '  # terraform_data.other will be created'
+  echo '  # terraform_data.hidden["[redacted]"] will be created'
+else
+  test "$#" = 4
+  test "$1" = plan
+  test "$3" = '-target=module.app["test space"].terraform_data.item[0]'
+  test "$4" = -parallelism=25
+  echo targeted
+fi
+`)
+	dir := t.TempDir()
+	plan := startOperation(t, s, dir, "plan", nil)
+	waitStatus(t, s, plan.ID, "succeeded")
+	target := planTarget{RunID: plan.ID, Resource: address}
+	body := map[string]any{"directory": dir, "operation": "plan", "target": &target, "parallelism": 25}
+	reject := func() {
+		t.Helper()
+		if w := request(t, s, "POST", "/api/runs", testToken, body); w.Code != 400 {
+			t.Fatalf("unexpected target acceptance: %d %s", w.Code, w.Body.String())
+		}
+	}
+	for _, operation := range []string{"apply", "init", "clear"} {
+		rejectBody := map[string]any{"directory": dir, "operation": operation, "target": target}
+		if w := request(t, s, "POST", "/api/runs", testToken, rejectBody); w.Code < 400 || w.Code >= 500 {
+			t.Fatalf("target accepted for %s: %d", operation, w.Code)
+		}
+	}
+	for _, invalid := range []string{"", "terraform_data.unknown", `terraform_data.hidden["[redacted]"]`} {
+		target.Resource = invalid
+		reject()
+	}
+	target.Resource = address
+	body["directory"] = t.TempDir()
+	reject()
+	body["directory"] = dir
+	body["projectId"] = "other"
+	reject()
+	delete(body, "projectId")
+	w := request(t, s, "POST", "/api/runs", testToken, body)
+	var r run
+	if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &r) != nil || !r.Targeted {
+		t.Fatalf("targeted plan: %d %s", w.Code, w.Body.String())
+	}
+	waitStatus(t, s, r.ID, "succeeded")
+	full := startOperation(t, s, dir, "plan", nil)
+	if got := waitStatus(t, s, full.ID, "succeeded"); got.Targeted || strings.Contains(got.Output, "-target=") {
+		t.Fatal("target leaked into the next plan")
+	}
+}
+
 func TestPlanApplyParallelism(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -370,7 +449,7 @@ func TestPlanApplyParallelism(t *testing.T) {
 				t.Fatal(err)
 			}
 			r = waitStatus(t, s, r.ID, "succeeded")
-			if !strings.Contains(r.Output, "arguments: plan -input=false -no-color"+tc.suffix+"\n") {
+			if !strings.Contains(r.Output, "arguments: plan -input=false"+tc.suffix+"\n") {
 				t.Fatalf("unexpected plan arguments: %s", r.Output)
 			}
 			body["operation"] = "apply"
@@ -382,7 +461,7 @@ func TestPlanApplyParallelism(t *testing.T) {
 				t.Fatal(err)
 			}
 			r = waitStatus(t, s, r.ID, "succeeded")
-			if !strings.Contains(r.Output, "arguments: apply -input=true -no-color"+tc.suffix+"\n") {
+			if !strings.Contains(r.Output, "arguments: apply -input=true"+tc.suffix+"\n") {
 				t.Fatalf("unexpected apply arguments: %s", r.Output)
 			}
 		})
@@ -430,11 +509,24 @@ fi
 	}
 }
 
+func TestColoredOutput(t *testing.T) {
+	r := &run{Output: "\x1b[1;32m+ example\x1b[0m secret", secrets: []string{"secret"}}
+	got := snapshot(r)
+	if got.Output != "+ example [redacted]" || got.ANSIOutput != "\x1b[1;32m+ example\x1b[0m [redacted]" {
+		t.Fatalf("unexpected output: %q, %q", got.Output, got.ANSIOutput)
+	}
+	r.Output = "sec\x1b[32mret\x1b[0m"
+	got = snapshot(r)
+	if got.Output != "[redacted]" || got.ANSIOutput != "" {
+		t.Fatal("style change bypassed redaction")
+	}
+}
+
 func TestApplyPromptChunks(t *testing.T) {
 	s := fixture(t, "exit 0\n")
 	r := &run{Status: "applying", approval: &applyApproval{}, Events: []runEvent{{Status: "applying"}}}
 	writer := outputWriter{s, r}
-	for _, chunk := range []string{"Enter a value: ", "\nOnly 'yes' will be ", "accepted to approve.\n\n  Enter a val"} {
+	for _, chunk := range []string{"Enter a value: ", "\nOnly 'yes' will be ", "accepted to approve.\n\n  \x1b[", "1mEnter a val"} {
 		if _, err := writer.Write([]byte(chunk)); err != nil {
 			t.Fatal(err)
 		}
@@ -442,7 +534,7 @@ func TestApplyPromptChunks(t *testing.T) {
 			t.Fatal("incomplete or unrelated prompt enabled approval")
 		}
 	}
-	if _, err := writer.Write([]byte("ue: ")); err != nil {
+	if _, err := writer.Write([]byte("ue:\x1b[0m ")); err != nil {
 		t.Fatal(err)
 	}
 	if r.Status != "awaiting_approval" {
@@ -470,7 +562,7 @@ func TestTerraformInteractiveApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			var r run
-			for _, operation := range []string{"init", "apply"} {
+			for _, operation := range []string{"init", "plan", "apply"} {
 				w := request(t, s, "POST", "/api/runs", testToken, map[string]any{"directory": dir, "operation": operation})
 				if w.Code != http.StatusAccepted {
 					t.Fatalf("%s: %d %s", operation, w.Code, w.Body.String())
@@ -479,10 +571,13 @@ func TestTerraformInteractiveApproval(t *testing.T) {
 					t.Fatal(err)
 				}
 				status := "awaiting_approval"
-				if operation == "init" {
+				if operation != "apply" {
 					status = "succeeded"
 				}
-				waitStatus(t, s, r.ID, status)
+				got := waitStatus(t, s, r.ID, status)
+				if !strings.Contains(got.ANSIOutput, "\x1b[") || strings.Contains(got.Output, "\x1b[") {
+					t.Fatalf("%s: expected colored and plain output", operation)
+				}
 			}
 			r = waitStatus(t, s, r.ID, "awaiting_approval")
 			if !strings.Contains(r.Output, "Plan: 1 to add") || strings.Contains(r.Output, "Creation complete") {
@@ -896,6 +991,159 @@ Changes to Outputs:
 	want := []changeRow{{"aws_iam_policy.p", "update", "policy, tags"}}
 	if !slices.Equal(rows, want) {
 		t.Fatalf("rows: %+v", rows)
+	}
+}
+
+func TestClearProfile(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	dir := t.TempDir()
+	s.profilesPath = filepath.Join(t.TempDir(), "env.json")
+	writeProfile := func(setting string) {
+		t.Helper()
+		data := `{"test":{"directory":` + jsonString(dir) + `,"env":{"TEST_VALUE":"private-value"}` + setting + `}}`
+		if err := os.WriteFile(s.profilesPath, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := map[string]any{"profile": "test", "operation": "clear", "confirm": true}
+	check := func(input map[string]any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := request(t, s, "POST", "/api/runs", testToken, input)
+		if w.Code != want {
+			t.Fatalf("expected %d, got %d: %s", want, w.Code, w.Body.String())
+		}
+		return w
+	}
+	check(map[string]any{"directory": dir, "operation": "clear", "confirm": true}, 403)
+	writeProfile("")
+	check(body, 403)
+	writeProfile(`,"clear":true`)
+	if w := request(t, s, "GET", "/api/profiles", testToken, nil); !strings.Contains(w.Body.String(), `"clear":true`) {
+		t.Fatalf("clear unavailable: %s", w.Body.String())
+	}
+	writeProfile(`,"clear":false`)
+	check(body, 403)
+	writeProfile(`,"clear":true`)
+	check(map[string]any{"profile": "test", "operation": "clear"}, 400)
+	s.noApply = true
+	check(body, 403)
+	s.noApply = false
+	script := `#!/bin/sh
+set -eu
+test -f ./clear.sh
+echo "cleared $TEST_VALUE"
+`
+	if err := os.WriteFile(filepath.Join(dir, "clear.sh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var r run
+	if err := json.Unmarshal(check(body, 202).Body.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	r = waitStatus(t, s, r.ID, "succeeded")
+	if r.Operation != "clear" || !strings.Contains(r.Output, "cleared [redacted]") || strings.Contains(r.Output, "private-value") {
+		t.Fatalf("unexpected clear run: %+v", r)
+	}
+}
+
+func TestSharedProjects(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	s.projectsPath = filepath.Join(t.TempDir(), ".tf-runner", "projects.json")
+	for _, method := range []string{"GET", "POST"} {
+		if w := request(t, s, method, "/api/projects", "", nil); w.Code != 401 {
+			t.Fatalf("unauthenticated %s: %d", method, w.Code)
+		}
+	}
+	type response struct {
+		Projects []project `json:"projects"`
+		Revision string    `json:"revision"`
+	}
+	load := func(server *server) response {
+		t.Helper()
+		w := request(t, server, "GET", "/api/projects", testToken, nil)
+		var data response
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || data.Revision == "" {
+			t.Fatalf("load projects: %d %s", w.Code, w.Body.String())
+		}
+		return data
+	}
+	data := load(s)
+	if len(data.Projects) != 1 || data.Projects[0].Source != "manual" {
+		t.Fatalf("fresh projects: %+v", data)
+	}
+	data.Projects[0].Name = "First"
+	data.Projects[0].Directory = "/srv/test"
+	data.Projects = append(data.Projects, project{ID: strings.Repeat("a", 32), Name: "Second", Source: "profile", Profile: "prod"})
+	if w := request(t, s, "POST", "/api/projects", testToken, data); w.Code != 200 {
+		t.Fatalf("save projects: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(t, s, "POST", "/api/projects", testToken, data); w.Code != 409 {
+		t.Fatalf("stale revision: %d", w.Code)
+	}
+	restarted := fixture(t, "exit 1\n")
+	restarted.projectsPath = s.projectsPath
+	got := load(restarted)
+	if !slices.Equal(got.Projects, data.Projects) || got.Revision == data.Revision {
+		t.Fatalf("projects after restart: %+v", got)
+	}
+	info, err := os.Stat(s.projectsPath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("project file permissions: %v %v", info, err)
+	}
+	got.Projects = got.Projects[1:]
+	if w := request(t, restarted, "POST", "/api/projects", testToken, got); w.Code != 200 || !slices.Equal(load(s).Projects, got.Projects) {
+		t.Fatalf("remove project: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestConnectWithEmptyProjectsFile(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	s.projectsPath = filepath.Join(t.TempDir(), "projects.json")
+	for _, contents := range []string{"", " \n\t"} {
+		if err := os.WriteFile(s.projectsPath, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w := request(t, s, "GET", "/api/projects", testToken, nil)
+		var got projectFile
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Projects) != 1 {
+			t.Fatalf("load empty projects: %d %s", w.Code, w.Body.String())
+		}
+		again := request(t, s, "GET", "/api/projects", testToken, nil)
+		if again.Body.String() != w.Body.String() {
+			t.Fatal("initialized project did not persist")
+		}
+	}
+}
+
+func TestInvalidProjectsDoNotOverwriteFile(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	s.projectsPath = filepath.Join(t.TempDir(), "projects.json")
+	data, err := readProjects(s.projectsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := data.Projects[0]
+	for _, projects := range []any{
+		[]project{}, []project{p, p},
+		[]project{{ID: p.ID, Source: "profile", Directory: "/unexpected"}},
+		[]map[string]any{{"id": p.ID, "source": "manual", "env": map[string]string{"KEY": "private"}}},
+	} {
+		body := map[string]any{"revision": data.revision(), "projects": projects}
+		if w := request(t, s, "POST", "/api/projects", testToken, body); w.Code != 400 {
+			t.Fatalf("invalid projects: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if got, err := readProjects(s.projectsPath); err != nil || !slices.Equal(got.Projects, data.Projects) {
+		t.Fatalf("file changed: %+v %v", got, err)
+	}
+	if err := os.WriteFile(s.projectsPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(t, s, "GET", "/api/projects", testToken, nil); w.Code != 500 {
+		t.Fatalf("broken file not reported: %d", w.Code)
+	}
+	if raw, err := os.ReadFile(s.projectsPath); err != nil || string(raw) != "{" {
+		t.Fatalf("broken file overwritten: %s %v", raw, err)
 	}
 }
 

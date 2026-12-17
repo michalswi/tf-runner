@@ -32,7 +32,7 @@ main { max-width: 1500px; margin: auto; padding: 28px 5%; }
 .project-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .tabs button { background: var(--btn2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.tabs button[aria-pressed="true"] { background: #8d72ef; }
+.tabs button[aria-pressed="true"] { background: #15803d; }
 .project-name { max-width: 32rem; margin-top: 16px; }
 .history-list { list-style: none; padding: 0; margin: 0 0 18px; }
 .history-list li { margin-bottom: 8px; }

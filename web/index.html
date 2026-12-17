@@ -66,8 +66,7 @@
           <div id="profile-settings" hidden>
             <label for="profile">Profile</label>
             <div class="row"><select id="profile"></select><button id="reload-profiles" class="secondary" type="button">Reload</button></div>
-            <p id="profile-info"></p>
-            <p>The file maps profile names to a directory and env variables: <code>{"prod": {"directory": "/path", "env": {"KEY": "value"}}}</code>. It is read on the server for each run, so values never reach the browser. Restrict it with <code>chmod 600</code>.</p>
+            <p id="profile-error" role="alert" hidden></p>
           </div>
         </form>
         </div>

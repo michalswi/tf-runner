@@ -15,7 +15,7 @@ let selectingOutput = false;
 let outputPaused = false;
 let historyRendered = "";
 const selections = new Map();
-let profileData = { path: "", profiles: [], error: "" };
+let profileData = { profiles: [], error: "" };
 let explainModel = "";
 let applyDisabled = false;
 const modelKey = "tf-wrapper-llm-model";
@@ -126,10 +126,9 @@ function renderProfiles() {
   }
   $("profile").replaceChildren(...options);
   $("profile").value = item.profile;
-  const selected = profileData.profiles.find((entry) => entry.name === item.profile);
-  $("profile-info").textContent = profileData.error ? "Could not load profiles: " + profileData.error :
-    selected ? "Directory: " + (selected.directory || "(not set)") + ". Environment variables: " + (selected.envKeys.join(", ") || "none") + ". Values stay on the server." :
-      "Profiles are read from " + (profileData.path || "~/.tf-runner/env.json") + ".";
+  const error = $("profile-error");
+  error.hidden = !profileData.error;
+  error.textContent = profileData.error ? "Could not load profiles: " + profileData.error : "";
 }
 
 function applySource() {
@@ -145,7 +144,7 @@ async function loadProfiles() {
   try {
     profileData = await api("profiles");
   } catch (error) {
-    profileData = { path: "", profiles: [], error: error.message };
+    profileData = { profiles: [], error: error.message };
   }
   renderProfiles();
 }

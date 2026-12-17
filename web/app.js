@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const storageKey = "tf-wrapper-projects";
+const selectedKey = "tf-wrapper-selected-project";
+const envPrefix = "tf-wrapper-env-";
 const sessionKey = "tf-wrapper-session";
 let token = "";
 let projects = [];
@@ -9,7 +10,9 @@ let runs = [];
 let polling = false;
 let starting = false;
 let storageReady = false;
-let lastStored = null;
+let projectRevision = "";
+let savingProjects = false;
+let projectsDirty = false;
 let renderedOutputRun = "";
 let renderedOutput = "";
 let selectingOutput = false;
@@ -27,23 +30,59 @@ function showError(error) {
   $("error").textContent = error.message;
 }
 
-function saveProjects() {
-  try {
-    if (localStorage.getItem(storageKey) !== lastStored) {
-      storageReady = false;
-      $("storage-error").textContent = "Projects changed in another tab. Copy any unsaved changes and reload this page.";
-      return false;
+async function loadProjects() {
+  const data = await api("projects");
+  const selected = localStorage.getItem(selectedKey);
+  projects = data.projects.map(({ id, name, source, directory = "", profile = "" }) => {
+    const saved = localStorage.getItem(envPrefix + id);
+    const env = saved === null ? [{ key: "", value: "" }] : JSON.parse(saved);
+    if (!Array.isArray(env) || !env.length || env.some((row) =>
+      !row || typeof row.key !== "string" || typeof row.value !== "string")) {
+      throw new Error("Invalid browser environment for project " + name);
     }
-    const saved = JSON.stringify(projects);
-    localStorage.setItem(storageKey, saved);
-    lastStored = saved;
-    storageReady = true;
-    $("storage-error").textContent = "";
-    return true;
+    return { id, name, source, directory, profile, env };
+  });
+  currentProject = projects.some((p) => p.id === selected) ? selected : projects[0].id;
+  projectRevision = data.revision;
+  storageReady = true;
+  $("storage-error").textContent = "";
+  showProject();
+}
+
+function storageError(message) {
+  storageReady = false;
+  $("storage-error").textContent = message;
+  render();
+}
+
+function saveEnvironment() {
+  try {
+    localStorage.setItem(envPrefix + currentProject, JSON.stringify(environmentRows()));
   } catch (error) {
-    storageReady = false;
-    $("storage-error").textContent = "Could not save projects in this browser: " + error.message;
-    return false;
+    storageError("Could not save environment in this browser: " + error.message);
+  }
+}
+
+async function saveProjects() {
+  if (!storageReady) return;
+  projectsDirty = true;
+  if (savingProjects) return;
+  savingProjects = true;
+  try {
+    // Serialize edits so each write uses the revision returned by the preceding one.
+    while (projectsDirty && storageReady) {
+      projectsDirty = false;
+      const metadata = projects.map(({ id, name, source, directory, profile }) => ({
+        id, name, source, ...(source === "profile" ? { profile } : { directory }),
+      }));
+      const result = await api("projects", { revision: projectRevision, projects: metadata });
+      projectRevision = result.revision;
+    }
+  } catch (error) {
+    storageError("Projects not saved: " + error.message);
+  } finally {
+    savingProjects = false;
+    render();
   }
 }
 
@@ -81,7 +120,7 @@ function renderEnvironment() {
       label.textContent = field === "key" ? "Key" : "Value";
       input.addEventListener("input", () => {
         entry[field] = input.value;
-        saveProjects();
+        saveEnvironment();
         render();
       });
       wrapper.append(label, input);
@@ -95,7 +134,7 @@ function renderEnvironment() {
     remove.disabled = entries.length === 1;
     remove.addEventListener("click", () => {
       entries.splice(index, 1);
-      saveProjects();
+      saveEnvironment();
       renderEnvironment();
       render();
       $("env-key-" + Math.min(index, entries.length - 1)).focus();
@@ -108,6 +147,7 @@ function renderEnvironment() {
 
 function renderProfiles() {
   const item = project();
+  if (!item) return;
   const options = profileData.profiles.map((entry) => {
     const option = document.createElement("option");
     option.value = entry.name;
@@ -153,6 +193,11 @@ async function loadProfiles() {
 
 function showProject() {
   const item = project();
+  try {
+    localStorage.setItem(selectedKey, item.id);
+  } catch (error) {
+    showError(new Error("Could not remember the selected project: " + error.message));
+  }
   $("project-name").value = item.name;
   $("directory").value = item.directory;
   renderEnvironment();
@@ -444,7 +489,11 @@ function render() {
     return button;
   });
   $("projects").replaceChildren(...tabs);
-  $("remove-project").disabled = projects.length === 1;
+  $("projects-body").inert = !storageReady;
+  $("plan").inert = !storageReady;
+  $("add-project").disabled = !storageReady;
+  $("remove-project").disabled = !storageReady || savingProjects || projects.length === 1;
+  $("project-name").disabled = !storageReady;
 
   const visible = visibleRuns();
   const key = selectionKey();
@@ -468,12 +517,12 @@ function render() {
   $("runs").value = selected;
   const run = visible.find((item) => item.id === selected);
   const active = ["initializing", "planning", "applying", "clearing", "awaiting_approval"];
-  const busy = starting || runs.some((item) => active.includes(item.status) || item.status === "cancelling");
+  const busy = starting || savingProjects || runs.some((item) => active.includes(item.status) || item.status === "cancelling");
   $("init").disabled = !token || !storageReady || busy;
   $("plan-button").disabled = !token || !storageReady || busy;
   $("apply").disabled = !token || !storageReady || busy || applyDisabled;
   $("apply").title = applyDisabled ? "Apply is disabled: the server was started with -no-apply" : "";
-  const canClear = project().source === "profile" && profileData.profiles.some((entry) =>
+  const canClear = project()?.source === "profile" && profileData.profiles.some((entry) =>
     entry.name === project().profile && entry.clear === true);
   $("clear").disabled = $("apply").disabled || !canClear;
   $("clear").title = applyDisabled ? "Clear is disabled by -no-apply" :
@@ -674,11 +723,7 @@ $("add-project").addEventListener("click", () => {
   try {
     const item = newProject();
     projects.push(item);
-    if (!saveProjects()) {
-      projects.pop();
-      render();
-      return;
-    }
+    saveProjects();
     currentProject = item.id;
     $("all-runs").checked = false;
     showProject();
@@ -687,20 +732,24 @@ $("add-project").addEventListener("click", () => {
   }
 });
 
-$("remove-project").addEventListener("click", () => {
+$("remove-project").addEventListener("click", async () => {
   const item = project();
-  if (!window.confirm("Remove project " + item.name + "? Its runs will remain available under all shared runs.")) return;
+  if (!window.confirm("Remove project " + item.name + " for everyone? Its runs will remain available under all shared runs.")) return;
   const index = projects.indexOf(item);
   projects.splice(index, 1);
-  if (!saveProjects()) {
-    projects.splice(index, 0, item);
-    render();
-    return;
-  }
   selections.delete(item.id);
   currentProject = projects[Math.max(0, index - 1)].id;
   $("all-runs").checked = false;
+  const saved = saveProjects();
   showProject();
+  await saved;
+  if (storageReady) {
+    try {
+      localStorage.removeItem(envPrefix + item.id);
+    } catch (error) {
+      showError(new Error("Could not remove local environment: " + error.message));
+    }
+  }
 });
 
 for (const [id, field] of [["project-name", "name"], ["directory", "directory"]]) {
@@ -713,7 +762,7 @@ for (const [id, field] of [["project-name", "name"], ["directory", "directory"]]
 $("add-env").addEventListener("click", () => {
   const entries = environmentRows();
   entries.push({ key: "", value: "" });
-  saveProjects();
+  saveEnvironment();
   renderEnvironment();
   render();
   $("env-key-" + (entries.length - 1)).focus();
@@ -738,13 +787,19 @@ $("reload-profiles").addEventListener("click", loadProfiles);
 
 function disconnect() {
   token = "";
+  storageReady = false;
+  projects = [];
+  currentProject = "";
+  $("project-name").value = "";
+  $("directory").value = "";
+  $("env-rows").replaceChildren();
+  $("profile").replaceChildren();
   runs = [];
   selections.clear();
   profileData = { profiles: [], error: "" };
   explainModel = "";
   applyDisabled = false;
   renderModelField();
-  renderProfiles();
   $("connection").textContent = "Not connected.";
   setConnected(false);
   render();
@@ -752,8 +807,10 @@ function disconnect() {
 
 async function connect(savedSession) {
   const button = $("connect").querySelector("button");
-  if (button.disabled) return;
+  if (button.disabled || savingProjects) return;
   button.disabled = true;
+  storageReady = false;
+  render();
   $("error").textContent = "";
   try {
     if (savedSession) {
@@ -772,6 +829,7 @@ async function connect(savedSession) {
     explainModel = config.explainModel || "";
     applyDisabled = config.applyDisabled === "true";
     renderModelField();
+    await loadProjects();
     await refresh();
     await loadProfiles();
     if (!token) return;
@@ -779,7 +837,8 @@ async function connect(savedSession) {
     setConnected(true);
   } catch (error) {
     disconnect();
-    showError(error);
+    $("connection").textContent = "Could not connect: " + error.message;
+    if ($("connect-panel").classList.contains("collapsed")) $("connect-toggle").click();
   } finally {
     button.disabled = false;
   }
@@ -796,6 +855,7 @@ $("parallelism-enabled").addEventListener("change", () => {
 
 $("plan").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!storageReady || savingProjects) return;
   $("error").textContent = "";
   starting = true;
   render();
@@ -888,48 +948,22 @@ $("summarize").addEventListener("click", async () => {
   }
 });
 
+render();
 try {
-  const saved = localStorage.getItem(storageKey);
-  lastStored = saved;
-  projects = saved === null ? [newProject()] : JSON.parse(saved);
-  if (!Array.isArray(projects) || !projects.length || projects.some((item) =>
-    !item || typeof item.id !== "string" || !/^[0-9a-f]{32}$/.test(item.id) ||
-    typeof item.name !== "string" || typeof item.directory !== "string" ||
-    (item.env !== undefined && (!Array.isArray(item.env) || !item.env.length ||
-      item.env.some((entry) => !entry || typeof entry.key !== "string" || typeof entry.value !== "string")))) ||
-    new Set(projects.map((item) => item.id)).size !== projects.length) {
-    throw new Error("Saved project data is invalid.");
-  }
-  projects = projects.map(({ id, name, directory, env, source, profile }) => ({
-    id, name, directory,
-    source: source === "profile" ? "profile" : "manual",
-    profile: typeof profile === "string" ? profile : "",
-    env: env === undefined ? [{ key: "", value: "" }] : env.map(({ key, value }) => ({ key, value })),
-  }));
-  currentProject = projects[0].id;
-  if (saved === null) saveProjects();
-  else storageReady = true;
-  showProject();
+  const savedSession = sessionStorage.getItem(sessionKey);
+  if (savedSession) connect(savedSession);
 } catch (error) {
-  showError(new Error("Could not load projects in this browser: " + error.message));
-  for (const id of ["add-project", "remove-project", "project-name", "directory", "add-env", "profile", "reload-profiles", "init", "plan-button", "apply", "clear"]) $(id).disabled = true;
-}
-
-if (storageReady) {
-  try {
-    const savedSession = sessionStorage.getItem(sessionKey);
-    if (savedSession) connect(savedSession);
-  } catch (error) {
-    showError(new Error("Cannot restore the browser session: " + error.message));
-  }
+  showError(new Error("Cannot restore the browser session: " + error.message));
 }
 
 window.addEventListener("storage", (event) => {
-  if ((event.key === storageKey && event.newValue !== lastStored) || event.key === null) {
-    storageReady = false;
-    $("storage-error").textContent = "Projects changed in another tab. Copy any unsaved changes and reload this page.";
-    render();
+  if (event.key === null || projects.some((p) => event.key === envPrefix + p.id)) {
+    storageError("Environment changed in another tab. Reload this page before continuing.");
   }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (savingProjects) event.preventDefault();
 });
 
 setInterval(async () => {

@@ -75,6 +75,8 @@ type server struct {
 	session      string
 	terraform    string
 	profilesPath string
+	projectsPath string
+	projectsMu   sync.Mutex
 	noApply      bool
 	ollamaURL    string
 	ollamaModel  string
@@ -158,6 +160,8 @@ func (s *server) handler() http.Handler {
 		sendJSON(w, 200, config)
 	})
 	mux.HandleFunc("GET /api/profiles", s.listProfiles)
+	mux.HandleFunc("GET /api/projects", s.handleProjects)
+	mux.HandleFunc("POST /api/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		items := make([]*run, len(s.runs))
@@ -625,6 +629,10 @@ func main() {
 		log.Print("apply and clear are disabled (-no-apply); Init and Plan only")
 	}
 	s.profilesPath = defaultProfilesPath()
+	if s.profilesPath == "" {
+		log.Fatal("cannot locate home directory for project storage")
+	}
+	s.projectsPath = filepath.Join(filepath.Dir(s.profilesPath), "projects.json")
 	defer s.close()
 	addr := os.Getenv("TFWRAP_ADDR")
 	if addr == "" {

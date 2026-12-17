@@ -992,6 +992,107 @@ echo "cleared $TEST_VALUE"
 	}
 }
 
+func TestSharedProjects(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	s.projectsPath = filepath.Join(t.TempDir(), ".tf-runner", "projects.json")
+	for _, method := range []string{"GET", "POST"} {
+		if w := request(t, s, method, "/api/projects", "", nil); w.Code != 401 {
+			t.Fatalf("unauthenticated %s: %d", method, w.Code)
+		}
+	}
+	type response struct {
+		Projects []project `json:"projects"`
+		Revision string    `json:"revision"`
+	}
+	load := func(server *server) response {
+		t.Helper()
+		w := request(t, server, "GET", "/api/projects", testToken, nil)
+		var data response
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || data.Revision == "" {
+			t.Fatalf("load projects: %d %s", w.Code, w.Body.String())
+		}
+		return data
+	}
+	data := load(s)
+	if len(data.Projects) != 1 || data.Projects[0].Source != "manual" {
+		t.Fatalf("fresh projects: %+v", data)
+	}
+	data.Projects[0].Name = "First"
+	data.Projects[0].Directory = "/srv/test"
+	data.Projects = append(data.Projects, project{ID: strings.Repeat("a", 32), Name: "Second", Source: "profile", Profile: "prod"})
+	if w := request(t, s, "POST", "/api/projects", testToken, data); w.Code != 200 {
+		t.Fatalf("save projects: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(t, s, "POST", "/api/projects", testToken, data); w.Code != 409 {
+		t.Fatalf("stale revision: %d", w.Code)
+	}
+	restarted := fixture(t, "exit 1\n")
+	restarted.projectsPath = s.projectsPath
+	got := load(restarted)
+	if !slices.Equal(got.Projects, data.Projects) || got.Revision == data.Revision {
+		t.Fatalf("projects after restart: %+v", got)
+	}
+	info, err := os.Stat(s.projectsPath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("project file permissions: %v %v", info, err)
+	}
+	got.Projects = got.Projects[1:]
+	if w := request(t, restarted, "POST", "/api/projects", testToken, got); w.Code != 200 || !slices.Equal(load(s).Projects, got.Projects) {
+		t.Fatalf("remove project: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestConnectWithEmptyProjectsFile(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	s.projectsPath = filepath.Join(t.TempDir(), "projects.json")
+	for _, contents := range []string{"", " \n\t"} {
+		if err := os.WriteFile(s.projectsPath, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w := request(t, s, "GET", "/api/projects", testToken, nil)
+		var got projectFile
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Projects) != 1 {
+			t.Fatalf("load empty projects: %d %s", w.Code, w.Body.String())
+		}
+		again := request(t, s, "GET", "/api/projects", testToken, nil)
+		if again.Body.String() != w.Body.String() {
+			t.Fatal("initialized project did not persist")
+		}
+	}
+}
+
+func TestInvalidProjectsDoNotOverwriteFile(t *testing.T) {
+	s := fixture(t, "exit 1\n")
+	s.projectsPath = filepath.Join(t.TempDir(), "projects.json")
+	data, err := readProjects(s.projectsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := data.Projects[0]
+	for _, projects := range []any{
+		[]project{}, []project{p, p},
+		[]project{{ID: p.ID, Source: "profile", Directory: "/unexpected"}},
+		[]map[string]any{{"id": p.ID, "source": "manual", "env": map[string]string{"KEY": "private"}}},
+	} {
+		body := map[string]any{"revision": data.revision(), "projects": projects}
+		if w := request(t, s, "POST", "/api/projects", testToken, body); w.Code != 400 {
+			t.Fatalf("invalid projects: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if got, err := readProjects(s.projectsPath); err != nil || !slices.Equal(got.Projects, data.Projects) {
+		t.Fatalf("file changed: %+v %v", got, err)
+	}
+	if err := os.WriteFile(s.projectsPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(t, s, "GET", "/api/projects", testToken, nil); w.Code != 500 {
+		t.Fatalf("broken file not reported: %d", w.Code)
+	}
+	if raw, err := os.ReadFile(s.projectsPath); err != nil || string(raw) != "{" {
+		t.Fatalf("broken file overwritten: %s %v", raw, err)
+	}
+}
+
 func TestEnvironmentProfiles(t *testing.T) {
 	s := fixture(t, "echo \"value=$MYVAR\"\n")
 	dir := t.TempDir()

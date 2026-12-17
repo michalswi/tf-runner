@@ -32,9 +32,9 @@
         <input id="project-name" form="plan" required maxlength="100" aria-describedby="project-name-hint">
         <p id="project-name-hint">Up to 100 characters. Changes are saved automatically.</p>
       </div>
-      <p>Project names, directories, and environment values are saved in this browser. Values, including credentials, are stored without application encryption and may be readable by anyone with access to this browser profile.</p>
-      <p id="storage-error" role="alert"></p>
+      <p>Project names, manual directories, and profile selections are shared on the server. Manual environment variables are saved unencrypted in this browser only.</p>
       </div>
+      <p id="storage-error" role="alert"></p>
     </section>
     <div class="workspace">
       <section id="terraform-panel" class="panel">
@@ -51,7 +51,7 @@
         <form id="plan">
           <fieldset id="source-group">
             <legend>Settings source</legend>
-            <label class="checkbox"><input type="radio" name="source" value="manual" checked> Directory and key/value variables (saved in this browser)</label>
+            <label class="checkbox"><input type="radio" name="source" value="manual" checked> Shared directory and browser-local key/value variables</label>
             <label class="checkbox"><input type="radio" name="source" value="profile"> JSON profile (<code>~/.tf-runner/env.json</code> on the server)</label>
           </fieldset>
           <div id="manual-settings">

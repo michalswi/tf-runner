@@ -84,8 +84,8 @@ env var.
 
 ## \# how it works
 
-1. **Add a project** — a name plus the absolute path to a directory on the
-   *server*. Nothing is uploaded from your browser.
+1. **Add a project** — a shared name plus the absolute path to a directory on the
+   *server*. The app saves the path, not the directory contents.
 2. **Add env vars** — one key and one literal value per row, e.g. `TF_VAR_region`
    and `eu-west-1`. No quotes, no `export`. Or switch the project's **Settings
    source** to a JSON profile that supplies the directory and env vars from the
@@ -118,11 +118,12 @@ have selected.
   can be collapsed to give the output more room. The state is remembered in the
   browser. A dot next to **Connect** is green while the server is reachable and
   red otherwise.
-- **Saved in your browser:** project names, directories, env values, the chosen
-  settings source and profile name, the LLM model name, and the collapsed state of panels live in
-  local storage, **unencrypted**, so anyone with your browser profile can read
-  them. Profile *values* are never sent to the browser. If another tab changes
-  projects, reload before continuing.
+- **Shared projects:** connect from any browser to load the same tabs. Reload
+  to see edits from another browser. See [project storage](#project-storage).
+- **Saved in your browser:** the selected project, manual environment rows,
+  theme, model name and panel preferences. Local storage is **unencrypted**.
+  Anyone with access to your browser profile can read manual credentials.
+  Profile *values* are never sent to the browser.
 - **Summarize output** (always available on Plan and Apply runs) opens a popup
   with a numbered (**Nr**) table of every resource, its action, and the changed
   attributes, which you can filter by action and sort by resource or action. A
@@ -176,6 +177,47 @@ n  real output before approving.
   sure the SSH host key can be verified. Every operator and all Terraform code
   can use that agent, so only grant it to trusted people and projects.
 
+## Project storage
+
+On first connection the server creates `~/.tf-runner/projects.json` for the
+account running tf-runner, with one blank project. Empty or whitespace-only
+files are initialized the same way. **No automatic migration:**
+the old browser project list is ignored and left untouched. Recreate your
+projects once; all token holders can then view, edit and remove them.
+
+The file stores tabs in display order. Each has a stable ID, name, settings
+source and either a manual directory or a profile reference. For example:
+
+```json
+{
+  "projects": [
+    {
+      "id": "997da936398b41748963bf207db602fe",
+      "name": "Production",
+      "source": "profile",
+      "profile": "prod"
+    },
+    {
+      "id": "ba032c6948fc4c749f2b97295f22dedb",
+      "name": "Test",
+      "source": "manual",
+      "directory": "/srv/infra/test"
+    }
+  ]
+}
+```
+
+Changes save automatically. The server writes a private file (`0600`) and
+rejects stale edits instead of overwriting another browser's changes. If this
+happens, copy any unsaved edits, reload and reapply them. A malformed file
+must be fixed before connecting; it won't be reset automatically.
+
+Manual environment keys and values stay in each browser, keyed by project ID,
+and are sent only when starting a manual run. Check the shared directory before
+running with local credentials. For shared settings use a profile in
+`~/.tf-runner/env.json`. Neither credentials nor run history belong in
+`projects.json`.
+
 ## \# docker [not functional yet]
 
 ```sh
@@ -183,12 +225,14 @@ docker build -t tf-wrapper .
 docker run --rm --init \
   -p 127.0.0.1:8080:8080 \
   -e TFWRAP_TOKEN \
+  --mount type=volume,src=tf-runner-settings,dst=/home/runner/.tf-runner \
   --mount type=bind,src=/absolute/path/to/project,dst=/workspace/project \
   tf-wrapper
 ```
 
 In the UI, use `/workspace/project` as the directory. Mount each extra project at
-its own container path.
+its own container path. The named volume keeps project metadata across container
+restarts and replacements. The settings directory must be writable by UID 10001.
 
 - The image bundles Terraform and runs as UID/GID 10001, so the mounted code must
   be writable by that user (for `.terraform`, the lockfile, and local state).
@@ -210,10 +254,11 @@ its own container path.
   project code.
 - **One operation at a time** across the app. Backend locks stay on; other tools
   and instances aren't coordinated.
-- **Memory only on the server.** Run history and credentials stay in process
+- **Run data.** Run history and supplied credentials stay in process
   memory, and each run's credentials are released when it finishes. Output and
-  metadata are visible to all token holders. The exception is the optional
-  `~/.tf-runner/env.json`, which you keep on disk in plain text.
+  metadata are visible to all token holders. Project metadata persists in
+  `~/.tf-runner/projects.json`; optional profile credentials are in
+  `~/.tf-runner/env.json` on disk in plain text.
 - **Best-effort redaction.** Supplied env values are masked by exact string match
   in API output. Partial, encoded, or transformed values, and secrets from other
   sources, can still leak. Don't feed logs to an external AI model without

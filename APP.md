@@ -27,8 +27,13 @@ operation.
   separate process; the UI polls the API for run status and output. The UI
   renders optional redacted `ansiOutput` as styled text nodes. Keep `output`,
   approval detection, summaries, explanations, and clipboard text free of ANSI styles.
-- Browser-local project tabs organize directories, environment drafts, and run
-  histories. Tabs are not an access boundary: all shared runs remain accessible.
+- Authenticated `GET /api/projects` and `POST /api/projects` load and save
+  `~/.tf-runner/projects.json` (`projects.go`). All browsers share ordered
+  project IDs, names, sources and manual directories or profile references.
+  Writes check the revision and replace the file atomically. Start fresh with
+  one blank project; never import the old browser project list. Selected tab
+  and manual environment rows stay browser-local. Never include env rows or
+  credentials in project saves. Tabs are not an access boundary.
 - Project history lists timestamped Init, Plan, Apply, and Clear events started by the
   app. It does not track external Terraform commands and is lost on restart.
 - Display numbers count each operation separately per project (Init #1, Plan #1,

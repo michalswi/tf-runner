@@ -512,7 +512,45 @@ function renderOutput(output, text) {
   output.replaceChildren(fragment);
 }
 
+let branchDirectory = "";
+let branchTimer;
+let branchRequest = 0;
+
+function updateBranch(force = false) {
+  const item = project();
+  const directory = item?.source === "profile"
+    ? profileData.profiles.find((entry) => entry.name === item.profile)?.directory
+    : item?.directory;
+  if (!force && directory === branchDirectory) return;
+  const badge = $("branch");
+  if (directory !== branchDirectory) badge.hidden = true;
+  branchDirectory = directory;
+  const request = ++branchRequest;
+  clearTimeout(branchTimer);
+  if (!directory || !token) return;
+  branchTimer = setTimeout(async () => {
+    try {
+      const { branch } = await api("branch", { directory });
+      if (request !== branchRequest) return;
+      badge.hidden = branch === undefined;
+      badge.textContent = branch ? "Branch: " + branch : "Detached HEAD";
+      badge.title = directory;
+    } catch (error) {
+      if (request !== branchRequest) return;
+      badge.hidden = false;
+      badge.textContent = "Branch unavailable";
+      badge.title = error.message;
+    }
+  }, 300);
+}
+
+window.addEventListener("focus", () => updateBranch(true));
+setInterval(() => {
+  if (!document.hidden) updateBranch(true);
+}, 10000);
+
 function render() {
+  updateBranch();
   const tabs = projects.map((item) => {
     const button = document.createElement("button");
     button.type = "button";

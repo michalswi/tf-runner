@@ -115,6 +115,41 @@ func TestSessionEndsOnRestart(t *testing.T) {
 	}
 }
 
+func TestProjectBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git not installed")
+	}
+	s := fixture(t, "")
+	root := t.TempDir()
+	dir := filepath.Join(root, "terraform")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		w := request(t, s, "POST", "/api/branch", testToken, map[string]string{"directory": dir})
+		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+			t.Fatalf("branch: got %d %s, want %s", w.Code, w.Body.String(), want)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	check(`{}`)
+	git("init")
+	git("symbolic-ref", "HEAD", "refs/heads/feature/infra")
+	check(`{"branch":"feature/infra"}`)
+	git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "initial")
+	git("checkout", "--detach")
+	check(`{"branch":""}`)
+}
+
 func TestAuthenticationAndProjectDirectories(t *testing.T) {
 	s := fixture(t, "exit 0\n")
 	for _, token := range []string{"", "incorrect"} {

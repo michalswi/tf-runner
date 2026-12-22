@@ -86,6 +86,11 @@ env var.
 
 1. **Add a project** — a shared name plus the absolute path to a directory on the
    *server*. The app saves the path, not the directory contents.
+   **Execution** shows the selected project's name, followed by the current local
+   Git branch (or detached HEAD) for manual and profile directories inside a Git
+   checkout, including subdirectories.
+   This requires Git 2.22+ on the server. It refreshes on window focus and
+   every 10 seconds while visible, without contacting GitHub.
 2. **Add env vars** — one key and one literal value per row, e.g. `TF_VAR_region`
    and `eu-west-1`. No quotes, no `export`. Or switch the project's **Settings
    source** to a JSON profile that supplies the directory and env vars from the

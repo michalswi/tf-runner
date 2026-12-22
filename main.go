@@ -97,6 +97,36 @@ func newServer(token, terraform string) (*server, error) {
 	return &server{token: sha256.Sum256([]byte(token)), session: rand.Text(), terraform: terraform, runNumbers: make(map[runSeries]int)}, nil
 }
 
+func projectBranch(w http.ResponseWriter, req *http.Request) {
+	var input struct {
+		Directory string `json:"directory"`
+	}
+	if !decode(w, req, &input) {
+		return
+	}
+	dir, err := directory(input.Directory)
+	if err != nil {
+		apiError(w, 400, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "branch", "--show-current")
+	cmd.Dir = dir
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH")}
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && strings.HasPrefix(string(exit.Stderr), "fatal: not a git repository") {
+		sendJSON(w, 200, map[string]string{})
+		return
+	}
+	if err != nil {
+		apiError(w, 500, "Could not read Git branch: "+err.Error())
+		return
+	}
+	sendJSON(w, 200, map[string]string{"branch": strings.TrimSuffix(string(out), "\n")})
+}
+
 func directory(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("directory is required")
@@ -163,6 +193,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/profiles", s.listProfiles)
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("POST /api/projects", s.handleProjects)
+	mux.HandleFunc("POST /api/branch", projectBranch)
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		items := make([]*run, len(s.runs))

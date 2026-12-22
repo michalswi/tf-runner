@@ -569,6 +569,9 @@ function render() {
   $("plan").inert = !storageReady;
   $("add-project").disabled = !storageReady;
   $("remove-project").disabled = !storageReady || savingProjects || projects.length === 1;
+  const current = project();
+  $("project-badge").hidden = !current;
+  $("project-badge").textContent = current ? current.name || "Unnamed project" : "";
   $("project-name").disabled = !storageReady;
 
   const visible = visibleRuns();
@@ -723,6 +726,11 @@ $("output-dialog").addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
     $("output-dialog").close();
+  }
+  // Focus is usually on a button or the dialog, so the browser would not scroll the output itself.
+  if (event.metaKey && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    event.preventDefault();
+    $("output").scrollTop = event.key === "ArrowUp" ? 0 : $("output").scrollHeight;
   }
 });
 $("output-dialog").addEventListener("close", () => {

@@ -54,7 +54,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .row h2 { margin: 0; }
 .execution > .row { margin-bottom: 18px; }
-#branch { margin-right: auto; overflow-wrap: anywhere; }
+#project-badge, #branch { overflow-wrap: anywhere; }
+#project-badge { border-color: currentColor; color: light-dark(#13733a, #65e29a); }
+.execution > .row > #runs { margin-left: auto; }
 /* The Terraform panel sets the row height; Execution stretches to match. The output is absolutely positioned
    inside its box, so long output scrolls and never makes the panels taller. */
 .execution { display: flex; flex-direction: column; }
@@ -126,6 +128,6 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 .notice { margin-top: 24px; }
 input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 850px) { .workspace { grid-template-columns: 1fr; } .output-box { flex: none; height: 440px; } .header-actions #theme-toggle { padding: 6px 12px; border-radius: 20px; font-size: 12px; }
-.badge:not(#branch) { display: none; } .execution .row { flex-wrap: wrap; } }
+.badge:not(#project-badge, #branch) { display: none; } .execution .row { flex-wrap: wrap; } }
 @media (max-width: 550px) { .env-row { grid-template-columns: 1fr; } }
 @media (max-width: 850px) { .terraform-collapsed #terraform-panel > .row { flex-direction: row; } .terraform-collapsed #terraform-panel h2 { writing-mode: horizontal-tb; margin-top: 0; } }
